@@ -180,6 +180,7 @@ app.whenReady().then(async () => {
   assert.match(kept.ref, /^[a-f0-9]{32}$/)
   assert.equal(JSON.parse(fs.readFileSync(outboxFile, 'utf8'))[0].ref, kept.ref, 'the note is on disk')
   await until('the panel to empty', async () => (await run(note, `document.getElementById('text').value`)) === '')
+  assert.equal(await run(note, `document.getElementById('text').readOnly`), false, 'the box is unlocked again once the note is kept')
   assert.equal(note.isVisible(), false, 'the panel is put away once the note is kept')
   step('a quick note is kept on this computer when Enter is pressed, and the panel goes')
 
@@ -193,6 +194,25 @@ app.whenReady().then(async () => {
   await until('the reason in words', async () => /over 20,000 characters/.test(await text(note, 'foot')))
   assert.equal(shell.notes().length, 1)
   await type('')
+
+  // Text that changes between Enter and the answer was never kept, so it is not cleared.
+  const outboxBefore = shell.notes().length
+  await run(note, `(() => {
+    const t = document.getElementById('text')
+    t.value = 'Kept as typed'
+    t.dispatchEvent(new Event('input', { bubbles: true }))
+    t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    window.__lockedWhileKeeping = t.readOnly
+    t.value = 'Kept as typed, plus a later thought'
+    return true
+  })()`)
+  await until('the changed note to be kept', () => shell.notes().length === outboxBefore + 1)
+  assert.equal(await run(note, 'window.__lockedWhileKeeping'), true, 'the box is read-only while a note is being kept')
+  assert.equal(shell.notes()[outboxBefore].text, 'Kept as typed')
+  await until('the box to unlock', async () => (await run(note, `document.getElementById('text').readOnly`)) === false)
+  assert.equal(await run(note, `document.getElementById('text').value`), 'Kept as typed, plus a later thought', 'text that was not handed over is still in the box')
+  await type('')
+  step('text written while a note is being kept is never cleared')
 
   // Signed in, with the server answering: the recorder page uploads it under its ref.
   const USER = '11111111-2222-4333-8444-555555555555'
@@ -208,9 +228,10 @@ app.whenReady().then(async () => {
     window.desktop.noteAccount(auth.user_id)
     return true
   })()`)
-  await until('the note to be uploaded and removed', () => shell.notes().length === 0)
+  await until('the notes to be uploaded and removed', () => shell.notes().length === 0)
   const calls = await run(main, 'window.__noteCalls')
-  assert.equal(calls.length, 1, 'uploaded once')
+  assert.equal(calls.length, 2, 'each note uploaded once')
+  assert.equal(calls[1].body.p_text, 'Kept as typed')
   assert.match(calls[0].url, /^https:\/\/shell-test\.invalid\/rest\/v1\/rpc\/forgenotes_note_capture$/)
   assert.equal(calls[0].body.p_text, 'Shell test note\nsecond line')
   assert.equal(calls[0].body.p_client_ref, kept.ref)

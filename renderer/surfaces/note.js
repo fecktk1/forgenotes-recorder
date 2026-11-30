@@ -14,6 +14,7 @@
   const DRAFT = 'fn.note.draft'
   let state = null
   let waiting = false // a note has been handed over and not yet answered
+  let sent = '' // the text that was handed over
   let problem = ''
 
   const WHY = {
@@ -49,13 +50,18 @@
     if (waiting || !text.value.trim() || text.value.length > LIMIT) { renderFoot(); return }
     waiting = true
     problem = ''
-    api.command({ type: 'note', text: text.value })
+    sent = text.value
+    // Nothing can be typed into a note that is being kept: it would not be part of it.
+    text.readOnly = true
+    api.command({ type: 'note', text: sent })
   }
 
   api.onNote((answer) => {
     waiting = false
+    text.readOnly = false
     if (answer && answer.ok) {
-      text.value = ''
+      // Only what was handed over is cleared. Text that changed since was never kept.
+      if (text.value === sent) text.value = ''
       remember()
       problem = ''
     } else {
