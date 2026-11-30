@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;" />
+    <title>New note</title>
+    <link rel="stylesheet" href="../tokens.css" />
+    <link rel="stylesheet" href="surface.css" />
+  </head>
+  <body>
+    <!-- The quick note panel: opened by a shortcut from any app. Type, press Enter, and the
+         note is kept on this computer and uploaded to ForgeNotes. It asks the shell to keep
+         the text and is told the answer; it cannot reach anything else. -->
+    <div class="qn">
+      <textarea id="text" rows="2" placeholder="What's on your mind?" aria-label="New note" aria-describedby="foot" spellcheck="true"></textarea>
+      <div id="foot" class="qn-foot dim one"></div>
+    </div>
+    <script src="note.js"></script>
+  </body>
+</html>

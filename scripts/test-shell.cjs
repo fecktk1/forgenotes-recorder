@@ -11,6 +11,8 @@
 //   - the bar is there only while a recording runs and the main window is not in front;
 //   - closing the main window hides it and the recording carries on;
 //   - the application and tray menus offer Check for Updates, and a check answers in words;
+//   - a quick note is kept on this computer the moment Enter is pressed, stays there while
+//     it cannot be uploaded, and leaves only when the recorder page says the server has it;
 //   - a menu described by the page is drawn by the system and its answer returned.
 // The microphone is Chromium's fake device and audio is muted. Tray clicks, the system's
 // glass and a real update feed are hardware and release checks.
@@ -86,7 +88,7 @@ app.whenReady().then(async () => {
   if (popover.webContents.isLoading()) await new Promise((resolve) => popover.webContents.once('did-finish-load', resolve))
   await until('the popover to draw', async () => (await text(popover, 'go-label')) === 'Open ForgeNotes to begin')
   assert.equal(await run(popover, 'typeof window.desktop'), 'undefined', 'a surface has no bridge to recordings or the token')
-  assert.deepEqual((await run(popover, 'Object.keys(window.surface).sort()')), ['command', 'onState', 'platform', 'ready', 'size'])
+  assert.deepEqual((await run(popover, 'Object.keys(window.surface).sort()')), ['command', 'onNote', 'onState', 'platform', 'ready', 'size'])
   step('signed out: the popover points at the app, and has only its own small bridge')
 
   // ---- ready
@@ -155,11 +157,101 @@ app.whenReady().then(async () => {
   assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'recordings', saved[0], 'meta.json'), 'utf8')).state, 'saved')
   step('stop from the popover saves the recording; the bar goes and the popover lists it')
 
+  // ---- a quick note
+  const outboxFile = path.join(userData, 'notes-outbox.json')
+  assert.equal(fs.existsSync(outboxFile), false, 'no outbox file until a note is written')
+  await run(popover, `window.surface.command({ type: 'new-note' }); true`)
+  await until('the note panel', () => shell.windows().note)
+  const note = shell.windows().note
+  if (note.webContents.isLoading()) await new Promise((resolve) => note.webContents.once('did-finish-load', resolve))
+  await until('the note panel to draw', async () => /Enter to save/.test(await text(note, 'foot')))
+  assert.equal(await run(note, 'typeof window.desktop'), 'undefined', 'the note panel has no bridge to recordings or the token')
+  await until('the note panel to fit its page', () => fitted(note))
+  const type = (value) => run(note, `(() => { const t = document.getElementById('text'); t.value = ${JSON.stringify(value)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
+  const enter = (extra = '') => run(note, `document.getElementById('text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true${extra} })); true`)
+  await type('  Shell test note\nsecond line  ')
+  await enter(', shiftKey: true')
+  await sleep(200)
+  assert.equal(shell.notes().length, 0, 'Shift+Enter is a new line, not a save')
+  await enter()
+  await until('the note to be kept', () => shell.notes().length === 1)
+  const kept = shell.notes()[0]
+  assert.equal(kept.text, 'Shell test note\nsecond line')
+  assert.match(kept.ref, /^[a-f0-9]{32}$/)
+  assert.equal(JSON.parse(fs.readFileSync(outboxFile, 'utf8'))[0].ref, kept.ref, 'the note is on disk')
+  await until('the panel to empty', async () => (await run(note, `document.getElementById('text').value`)) === '')
+  assert.equal(note.isVisible(), false, 'the panel is put away once the note is kept')
+  step('a quick note is kept on this computer when Enter is pressed, and the panel goes')
+
+  // No account is signed in here, so the upload is refused: the note stays where it is.
+  await sleep(600)
+  assert.equal(shell.notes().length, 1, 'a note that could not be uploaded is still kept')
+  await until('the panel to say a note is waiting', async () => /1 note is/.test(await text(note, 'foot')))
+
+  // Too long for one note: said in words, nothing kept, the text left in the box.
+  await run(note, `window.surface.command({ type: 'note', text: 'x'.repeat(20001) }); true`)
+  await until('the reason in words', async () => /over 20,000 characters/.test(await text(note, 'foot')))
+  assert.equal(shell.notes().length, 1)
+  await type('')
+
+  // Signed in, with the server answering: the recorder page uploads it under its ref.
+  const USER = '11111111-2222-4333-8444-555555555555'
+  await run(main, `(() => {
+    window.__noteCalls = []
+    const realFetch = window.fetch
+    window.fetch = async (url, init) => {
+      if (!String(url).includes('/rest/v1/rpc/forgenotes_note_capture')) return realFetch(url, init)
+      window.__noteCalls.push({ url: String(url), body: JSON.parse(init.body), auth: init.headers.Authorization })
+      return new Response(JSON.stringify({ note: { id: 'n1' }, existing: false }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    auth = { user_id: ${JSON.stringify(USER)}, access_token: 'test-access', refresh_token: 'test-refresh', expires_at: Date.now() + 3600000, email: '' }
+    window.desktop.noteAccount(auth.user_id)
+    return true
+  })()`)
+  await until('the note to be uploaded and removed', () => shell.notes().length === 0)
+  const calls = await run(main, 'window.__noteCalls')
+  assert.equal(calls.length, 1, 'uploaded once')
+  assert.match(calls[0].url, /^https:\/\/shell-test\.invalid\/rest\/v1\/rpc\/forgenotes_note_capture$/)
+  assert.equal(calls[0].body.p_text, 'Shell test note\nsecond line')
+  assert.equal(calls[0].body.p_client_ref, kept.ref)
+  assert.match(calls[0].body.p_source, /^(mac|windows)$/)
+  assert.equal(calls[0].auth, 'Bearer test-access')
+  assert.deepEqual(JSON.parse(fs.readFileSync(outboxFile, 'utf8')), [], 'the file is empty once the server has the note')
+  await until('the panel to stop saying a note is waiting', async () => /Enter to save/.test(await text(note, 'foot')))
+  step('the note stays while it cannot be uploaded, and is uploaded once, under its own ref, after sign-in')
+
+  // A note written under this account is not handed to another one.
+  await type('Belongs to the first account')
+  await run(main, `window.fetch = async () => { throw new TypeError('offline') }; true`)
+  await enter()
+  await until('the second note to be kept', () => shell.notes().length === 1)
+  assert.equal(shell.notes()[0].account, USER)
+  await run(main, `(() => {
+    window.__otherCalls = 0
+    window.fetch = async () => { window.__otherCalls += 1; return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }) }
+    auth.user_id = '99999999-2222-4333-8444-555555555555'
+    window.desktop.noteAccount(auth.user_id)
+    return true
+  })()`)
+  await sleep(600)
+  assert.equal(await run(main, 'window.__otherCalls'), 0, "another account is never sent the first account's note")
+  assert.equal(shell.notes().length, 1)
+  await run(main, `auth = null; window.desktop.noteAccount(null); true`)
+  step('a note written under one account waits for that account')
+
+  // Escape puts the panel away.
+  shell.showNote()
+  await run(note, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); true`)
+  await until('the panel to go', () => !note.isVisible())
+
   // ---- menus and updates
   const labels = (menu) => menu.items.flatMap((item) => [item.label, ...(item.submenu ? labels(item.submenu) : [])])
   assert.ok(labels(Menu.getApplicationMenu()).some((label) => /^Check for updates…$/i.test(label)), 'the application menu has Check for Updates')
   assert.ok(labels(shell.trayMenu()).some((label) => /^Check for updates…$/i.test(label)), 'the tray menu has Check for Updates')
   assert.ok(!labels(Menu.getApplicationMenu()).some((label) => /reload|developer tools/i.test(label)), 'no reload or developer tools in the menus')
+  assert.ok(labels(Menu.getApplicationMenu()).includes('New Note'), 'the application menu has New Note')
+  assert.ok(labels(shell.trayMenu()).includes('New Note'), 'the tray menu has New Note')
+  if (shell.noteKey()) assert.equal(await text(popover, 'note-key'), require('../shell.js').keyLabel(shell.noteKey()), 'the popover shows the shortcut the system gave')
   const answer = await run(main, `window.desktop.checkForUpdates({ quiet: true })`)
   assert.equal(answer.status, 'unavailable')
   assert.match(answer.message, /installed app/)

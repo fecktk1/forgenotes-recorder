@@ -64,6 +64,15 @@ sleeps. A sleep ends the current segment and waking starts a new one.
 "one live recording at a time per account", and only alongside the recording's own start; it is
 not sent for a recording whose start is unknown. When the file cannot be written, no id is sent.
 
+## Quick notes
+
+A personal note (a thought, an idea) that belongs to no meeting. Press **Alt+Shift+N** from any app, type, and press Enter. Shift+Enter is a new line, Escape puts the panel away with the text still in it. New Note is also in the tray popover, the tray menu and the File menu.
+
+- The note is written to this computer first (`notes-outbox.json` in the app data folder) and uploaded after, so it is never lost to a dropped connection, being signed out or a quit. It is removed from this computer only when the server has it.
+- A note written while signed in is uploaded only to that account. A note written while signed out is uploaded to the account that signs in next.
+- If another app already holds the shortcut, ForgeNotes takes its second choice (the menus show which one it got). If neither is free, New Note is still in the menus.
+- Notes are private to the account and are read at notes.thecontentforge.io under Notes.
+
 ## Building an installer
 
 ```sh
@@ -92,7 +101,7 @@ symlinks that Windows only lets you create with extra privilege. The app itself 
   one normalized playback file after upload, so owners and shared-link viewers never see segments.
 - In-person mode sends `room_single_mic`; the transcription worker diarizes that microphone rather
   than labeling every voice as the owner.
-- Recording controls live in the app window; there's no global hotkey or tray recorder yet.
+- Recording is started from the app window or the tray popover; the only system-wide shortcut is the one for a quick note.
 - Announcement voices: the clips are pre-rendered files in `renderer/announce/` (made with Kokoro-82M, Apache-2.0), listed in
   `renderer/announce/voices.json` together with the default voice. To change the voices, edit that file and
   add or remove the matching `<id>.mp3`; `npm run verify` checks the list against the files. No system

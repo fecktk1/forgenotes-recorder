@@ -120,6 +120,7 @@ function setAuth(data) {
     email: (data.user && data.user.email) || (auth && auth.email) || '',
   }
   window.desktop.secureSet(data.refresh_token)
+  window.desktop.noteAccount?.(auth.user_id || null)
   void analytics?.identify(auth.user_id).then(value => { $('analytics-choice').checked = value })
 }
 
@@ -133,6 +134,7 @@ async function signOut() {
   analytics?.reset()
   $('analytics-choice').checked = false
   auth = null
+  window.desktop.noteAccount?.(null)
   stopPreflightMeter()
   await window.desktop.secureClear()
   hide('recorder-view')
@@ -196,6 +198,24 @@ async function callRpc(name, args, expectedUser) {
   }
   return data
 }
+
+// ---------------------------------------------------------------- quick notes
+// The shell keeps a quick note on this computer the moment it is written, then hands it
+// here to upload, one at a time. It is answered either way; the shell removes its copy only
+// on "ok", and tries again later otherwise. The note's ref makes a repeat harmless: the
+// server stores one note per ref.
+window.desktop.onShellCommand?.(async (command) => {
+  if (!command || command.type !== 'note' || typeof command.ref !== 'string' || typeof command.text !== 'string') return
+  const answer = (ok, reason) => window.desktop.noteResult?.({ ref: command.ref, ok, reason })
+  if (!auth) { answer(false, 'signed_out'); return }
+  try {
+    await callRpc('forgenotes_note_capture', { p_text: command.text, p_client_ref: command.ref, p_source: 'windows' })
+    answer(true)
+  } catch (e) {
+    // No status: the request never got an answer (offline, or the sign-in could not be renewed).
+    answer(false, e && e.httpStatus ? `${e.httpStatus} ${String(e.message || '').slice(0, 60)}` : 'offline')
+  }
+})
 
 // ---------------------------------------------------------------- recorder view
 async function enterRecorder() {

@@ -54,6 +54,7 @@
       }
       show('recent-block', (state.recent || []).length > 0)
     }
+    el('note-key').textContent = (state.notes && state.notes.key) || ''
   }
 
   el('go').onclick = () => {
@@ -65,6 +66,7 @@
   el('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') el('go').click() })
   el('mode-online').onclick = () => api.command({ type: 'mode', mode: 'online' })
   el('mode-room').onclick = () => api.command({ type: 'mode', mode: 'room' })
+  el('new-note').onclick = () => api.command({ type: 'new-note' })
   el('all').onclick = () => api.command({ type: 'recordings' })
   el('settings').onclick = () => api.command({ type: 'settings' })
   el('pause').onclick = () => api.command({ type: 'pause' })

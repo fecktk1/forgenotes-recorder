@@ -7,6 +7,8 @@
 //   - the menu bar (macOS) or tray (Windows) icon, with a popover to start and stop;
 //   - a small bar that floats over the call while a recording runs;
 //   - the application and tray menus, with Check for Updates;
+//   - a quick note: a shortcut that works from any app opens a small panel, Enter keeps
+//     the note on this computer (notes-outbox.js) and the recorder page uploads it;
 //   - closing the window hides it, so a recording is never ended by a stray click.
 // The popover and the bar are separate pages with their own tiny preload
 // (preload-surface.js). They are shown the recorder's state and can ask for a handful of
@@ -16,15 +18,29 @@
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, nativeTheme, screen, shell: desktop } = require('electron')
+const { app, BrowserWindow, Menu, Tray, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, screen, shell: desktop } = require('electron')
+const { createOutbox } = require('./notes-outbox')
 
 const IS_MAC = process.platform === 'darwin'
 const SURFACE_DIR = path.join(__dirname, 'renderer', 'surfaces')
 const STORE_PAGE = 'ms-windows-store://pdp/?productid=9P45688V8XJJ' // ForgeNotes in the Microsoft Store
 // What a surface may ask for. Anything else is dropped.
 const TO_RECORDER = new Set(['start', 'stop', 'pause', 'mode', 'keep', 'captions', 'title'])
-const TO_SHELL = new Set(['recordings', 'settings', 'open', 'updates', 'hide', 'quit'])
+const TO_SHELL = new Set(['recordings', 'settings', 'open', 'updates', 'hide', 'quit', 'new-note', 'note'])
 const STOP_FOR_QUIT_MS = 20000
+// The quick note shortcut: the first of these the system lets the app have. Another app
+// may already hold one (a shortcut belongs to whoever asked first).
+const NOTE_KEYS = IS_MAC ? ['Control+Alt+N', 'Control+Alt+Command+N'] : ['Alt+Shift+N', 'Control+Alt+Shift+N']
+const NOTE_SEND_MS = 45000 // how long one upload may take before it is tried again
+const NOTE_RETRY_MS = 60000
+
+// 'Control+Alt+N' as the system writes it: ⌃⌥N on macOS, Ctrl+Alt+N on Windows.
+function keyLabel(accelerator) {
+  const parts = String(accelerator || '').split('+').filter(Boolean)
+  if (!parts.length) return ''
+  if (IS_MAC) return parts.map((part) => ({ Control: '⌃', Alt: '⌥', Shift: '⇧', Command: '⌘' })[part] || part).join('')
+  return parts.map((part) => (part === 'Control' ? 'Ctrl' : part)).join('+')
+}
 
 // The system's own glass behind a window: vibrancy on macOS, Mica and Acrylic on Windows 11
 // 22H2 and later. Elsewhere the pages paint a plain background.
@@ -55,6 +71,13 @@ function createShell(options) {
   let popover = null
   let bar = null
   let barPlaced = false
+  let note = null // the quick note panel
+  let noteKey = null // the shortcut the system gave the app, or null
+  let account = null // who is signed in, as the recorder page says
+  let sending = null // the note being uploaded: { ref, timer }
+  let retryTimer = null
+  let outbox = null
+  const notes = () => outbox || (outbox = createOutbox(path.join(app.getPath('userData'), 'notes-outbox.json')))
   let quitting = false
   let state = { signedIn: false, recording: false, paused: false, timer: '00:00', recent: [], count: 0 }
 
@@ -131,13 +154,16 @@ function createShell(options) {
     return window
   }
 
-  const surfaces = () => [popover, bar].filter(alive)
+  const surfaces = () => [popover, bar, note].filter(alive)
   const isSurface = (event) => {
     const frame = event.senderFrame
     return Boolean(frame) && !frame.parent && surfaces().some((w) => w.webContents === event.sender)
   }
+  // What the surfaces are shown: the recorder's state, and how the quick note stands.
+  const shared = () => ({ ...state, notes: { waiting: notes().count(), key: keyLabel(noteKey) } })
   function broadcast() {
-    for (const w of surfaces()) w.webContents.send('surface:state', state)
+    const next = shared()
+    for (const w of surfaces()) w.webContents.send('surface:state', next)
   }
 
   // The popover hangs from the icon: under the menu bar on macOS, above the tray on Windows.
@@ -194,6 +220,83 @@ function createShell(options) {
     barPlaced = true
   }
 
+  // ---------------------------------------------------------------- quick note
+  // A small panel over whatever is in front: type, Enter, gone. Upper middle of the screen
+  // the pointer is on. On macOS it is a panel, so the app that was in front stays in front.
+  function placeNote() {
+    if (!alive(note)) return
+    const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+    const [width] = note.getSize()
+    note.setPosition(Math.round(area.x + (area.width - width) / 2), Math.round(area.y + area.height * 0.22), false)
+  }
+
+  function showNote() {
+    if (quitting) return
+    if (alive(popover) && popover.isVisible()) popover.hide()
+    if (!alive(note)) {
+      note = surfaceWindow('note.html', { mac: 'popover' }, { width: 520, height: 120, ...(IS_MAC ? { type: 'panel' } : {}) })
+      note.setAlwaysOnTop(true, 'floating')
+      if (IS_MAC) note.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+      note.on('blur', () => { if (alive(note) && !note.webContents.isDevToolsOpened()) note.hide() })
+      note.once('ready-to-show', () => { placeNote(); note.show(); note.focus() })
+      return
+    }
+    if (note.isVisible()) { note.focus(); return }
+    note.webContents.send('surface:state', shared())
+    placeNote()
+    note.show()
+    note.focus()
+  }
+
+  // Enter was pressed: keep the note on this computer first, then say so. Only then is it
+  // sent, so nothing typed is ever lost to a connection.
+  function keepNote(event, text) {
+    const kept = notes().add(text, account)
+    event.sender.send('surface:note', kept.ok ? { ok: true } : { ok: false, reason: kept.reason })
+    if (!kept.ok) { void log(`note: not kept (${kept.reason})`); return }
+    if (alive(note) && note.isVisible()) note.hide()
+    broadcast()
+    sendNotes()
+  }
+
+  // One note at a time, oldest first, to the recorder page, which holds the sign-in. A note
+  // leaves the file only when the page says the server has it.
+  function sendNotes() {
+    if (sending || quitting || !state.signedIn) return
+    const w = mainWindow()
+    const item = w && notes().next(account)
+    if (!item) return
+    sending = { ref: item.ref, timer: setTimeout(() => { sending = null; sendNotesLater(NOTE_RETRY_MS) }, NOTE_SEND_MS) }
+    w.webContents.send('shell:command', { type: 'note', ref: item.ref, text: item.text })
+  }
+
+  function sendNotesLater(ms) {
+    if (retryTimer) return
+    retryTimer = setTimeout(() => { retryTimer = null; sendNotes() }, ms)
+    if (retryTimer.unref) retryTimer.unref()
+  }
+
+  ipcMain.on('shell:note-result', (event, result) => {
+    if (!isRecorderFrame(event.senderFrame) || !result || !sending || result.ref !== sending.ref) return
+    clearTimeout(sending.timer)
+    sending = null
+    if (result.ok === true) {
+      notes().remove(result.ref)
+      broadcast()
+      sendNotes()
+      return
+    }
+    void log(`note: upload waiting (${String(result.reason || 'unknown').slice(0, 80)})`)
+    sendNotesLater(NOTE_RETRY_MS)
+  })
+
+  // Who is signed in. A note written under one account is never uploaded to another.
+  ipcMain.on('shell:note-account', (event, id) => {
+    if (!isRecorderFrame(event.senderFrame)) return
+    account = typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id.toLowerCase() : null
+    sendNotes()
+  })
+
   // ---------------------------------------------------------------- state and commands
   ipcMain.on('shell:state', (event, next) => {
     if (!isRecorderFrame(event.senderFrame) || !next || typeof next !== 'object') return
@@ -209,9 +312,10 @@ function createShell(options) {
     if (wasRecording !== Boolean(state.recording)) { buildMenus(); if (state.recording) barPlaced = false }
     broadcast()
     syncBar()
+    sendNotes()
   })
 
-  ipcMain.handle('surface:ready', (event) => (isSurface(event) ? state : null))
+  ipcMain.handle('surface:ready', (event) => (isSurface(event) ? shared() : null))
 
   ipcMain.on('surface:size', (event, size) => {
     if (!isSurface(event)) return
@@ -232,6 +336,12 @@ function createShell(options) {
     const type = command.type
     if (TO_RECORDER.has(type)) {
       toRecorder({ type, mode: command.mode === 'room' ? 'room' : 'online', title: typeof command.title === 'string' ? command.title.slice(0, 200) : '' })
+    } else if (type === 'note') {
+      keepNote(event, command.text)
+    } else if (type === 'new-note') {
+      showNote()
+    } else if (type === 'hide' && alive(note) && event.sender === note.webContents) {
+      note.hide()
     } else if (TO_SHELL.has(type)) {
       if (type === 'recordings') showMain({ type: 'recordings' })
       else if (type === 'settings') showMain({ type: 'settings' })
@@ -340,18 +450,20 @@ function createShell(options) {
         { label: state.paused ? 'Resume' : 'Pause', click: () => toRecorder({ type: 'pause' }) },
       ]
       : [{ label: 'New Recording', accelerator: 'CmdOrCtrl+N', click: () => showMain({ type: 'recordings' }) }]
+    // The shortcut is the system-wide one: shown here, not registered a second time.
+    const newNote = { label: 'New Note', ...(noteKey ? { accelerator: noteKey, registerAccelerator: false } : {}), click: showNote }
     const updates = { label: IS_MAC ? 'Check for Updates…' : 'Check for updates…', click: () => void checkForUpdates() }
     const settings = { label: IS_MAC ? 'Settings…' : 'Settings', accelerator: 'CmdOrCtrl+,', click: () => showMain({ type: 'settings' }) }
 
     const template = IS_MAC
       ? [
         { label: app.name, submenu: [{ role: 'about' }, updates, { type: 'separator' }, settings, { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { label: `Quit ${app.name}`, accelerator: 'Cmd+Q', click: requestQuit }] },
-        { label: 'File', submenu: [...record, { type: 'separator' }, { role: 'close' }] },
+        { label: 'File', submenu: [...record, newNote, { type: 'separator' }, { role: 'close' }] },
         { role: 'editMenu' },
         { role: 'windowMenu' },
       ]
       : [
-        { label: 'File', submenu: [...record, { type: 'separator' }, settings, updates, { type: 'separator' }, { label: 'Exit', click: requestQuit }] },
+        { label: 'File', submenu: [...record, newNote, { type: 'separator' }, settings, updates, { type: 'separator' }, { label: 'Exit', click: requestQuit }] },
         { role: 'editMenu' },
       ]
     Menu.setApplicationMenu(Menu.buildFromTemplate(template))
@@ -359,6 +471,7 @@ function createShell(options) {
     if (tray) {
       tray.__menu = Menu.buildFromTemplate([
         ...(recording ? record : [{ label: 'Start Recording', enabled: Boolean(state.signedIn), click: () => toRecorder({ type: 'start' }) }]),
+        newNote,
         { type: 'separator' },
         { label: 'Open ForgeNotes', click: () => showMain() },
         { label: IS_MAC ? 'Settings…' : 'Settings', click: () => showMain({ type: 'settings' }) },
@@ -375,6 +488,15 @@ function createShell(options) {
     if (!app.requestSingleInstanceLock()) { quitting = true; app.quit(); return false }
     app.on('second-instance', () => showMain())
     app.on('before-quit', () => { quitting = true; syncBar() })
+    for (const key of NOTE_KEYS) {
+      try {
+        if (globalShortcut.register(key, showNote)) { noteKey = key; break }
+      } catch {
+        // try the next one
+      }
+    }
+    if (!noteKey) void log('note: no shortcut could be registered; New Note is in the menus')
+    app.on('will-quit', () => globalShortcut.unregisterAll())
     app.on('activate', () => showMain())
     try {
       const icon = nativeImage.createFromPath(path.join(__dirname, 'renderer', 'brand', IS_MAC ? 'trayTemplate.png' : 'tray.png'))
@@ -407,8 +529,11 @@ function createShell(options) {
     onTheme: (fn) => { themeListeners.push(fn) },
     // For tests.
     state: () => state,
-    windows: () => ({ popover: alive(popover) ? popover : null, bar: alive(bar) ? bar : null }),
+    windows: () => ({ popover: alive(popover) ? popover : null, bar: alive(bar) ? bar : null, note: alive(note) ? note : null }),
     togglePopover,
+    showNote,
+    notes: () => notes().list(),
+    noteKey: () => noteKey,
     trayMenu: () => (tray && tray.__menu) || null,
   }
   // Development and tests only: a way to reach the shell from a script that started main.js.
@@ -428,4 +553,4 @@ function windowChrome(dark) {
   }
 }
 
-module.exports = { createShell, windowChrome, isNewer, glassQuery, HAS_GLASS }
+module.exports = { createShell, windowChrome, isNewer, keyLabel, glassQuery, HAS_GLASS }
