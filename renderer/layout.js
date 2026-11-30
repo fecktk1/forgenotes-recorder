@@ -228,6 +228,91 @@
     }
   }
 
+  // ---------------------------------------------------------------- quick note shortcut
+  // Settings shows the shortcut that opens a new note from any app, and changes it: press
+  // Change, then the keys. The system decides whether the app may have them (another app
+  // may hold them already), and the answer is said in words.
+  const keyChange = el('note-key-change')
+  if (keyChange && window.desktop && window.desktop.noteShortcut) {
+    const onMac = /Mac/i.test(navigator.platform || '')
+    const keyNow = el('note-key-now')
+    const keyStatus = el('note-key-status')
+    const keyOn = el('note-key-on')
+    const keyReset = el('note-key-reset')
+    const REST = 'Opens a new note from any app.'
+    const RULE = onMac
+      ? 'Use Control, Option or Command with a letter, a number or a function key.'
+      : 'Use Ctrl, Alt or the Windows key with a letter, a number or a function key.'
+    let listening = false
+
+    function drawKey(state, message) {
+      if (!state) return
+      keyNow.textContent = state.off ? 'No shortcut' : state.label || 'No shortcut'
+      keyOn.checked = !state.off
+      keyReset.disabled = Boolean(state.isDefault)
+      keyChange.disabled = Boolean(state.off)
+      keyStatus.textContent = message
+        || (state.off ? 'Off. New Note is still in the menus.'
+          : state.wanted ? `${state.wanted} is in use by another app, so ${state.label || 'no shortcut'} is used for now.`
+            : !state.label ? 'Another app holds the usual shortcuts. Choose one of your own.'
+              : REST)
+    }
+
+    function stopListening() {
+      listening = false
+      keyChange.textContent = 'Change'
+    }
+
+    async function ask(set) {
+      let state
+      try {
+        state = await window.desktop.noteShortcut(set === undefined ? undefined : { set })
+      } catch {
+        keyStatus.textContent = 'Could not change the shortcut. Try again.'
+        return
+      }
+      if (!state) return
+      drawKey(state, state.ok ? ''
+        : state.reason === 'taken' ? `${state.asked} is in use by another app. Choose another.`
+          : state.reason === 'none_free' ? 'Another app holds the usual shortcuts. Choose one of your own.'
+            : RULE)
+    }
+
+    // The keys as the system names them, or '' while only modifiers are down.
+    function accelerator(event) {
+      const code = event.code || ''
+      const key = /^Key[A-Z]$/.test(code) ? code.slice(3)
+        : /^Digit[0-9]$/.test(code) ? code.slice(5)
+          : /^F([1-9]|1[0-9]|2[0-4])$/.test(code) ? code
+            : code === 'Space' ? 'Space' : ''
+      if (!key) return ''
+      return [event.ctrlKey && 'Control', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && (onMac ? 'Command' : 'Super'), key].filter(Boolean).join('+')
+    }
+
+    keyChange.onclick = () => {
+      if (listening) { stopListening(); ask(); return }
+      listening = true
+      keyChange.textContent = 'Cancel'
+      keyStatus.textContent = 'Press the new shortcut. Escape cancels.'
+    }
+    // Capture: while choosing, the keys belong to this row and to nothing else on the page.
+    window.addEventListener('keydown', (event) => {
+      if (!listening) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key === 'Escape') { stopListening(); ask(); return }
+      if (['Control', 'Alt', 'Shift', 'Meta'].includes(event.key)) return
+      const keys = accelerator(event)
+      stopListening()
+      if (!keys) { ask().then(() => { keyStatus.textContent = RULE }); return }
+      ask(keys)
+    }, true)
+    window.addEventListener('blur', () => { if (listening) { stopListening(); ask() } })
+    keyOn.onchange = () => { stopListening(); ask(keyOn.checked ? 'default' : 'off') }
+    keyReset.onclick = () => { stopListening(); ask('default') }
+    ask()
+  }
+
   // ---------------------------------------------------------------- the other surfaces
   // One snapshot of the recorder, sent to main whenever it changes (at most every 120 ms).
   // The popover and the floating bar draw it; neither can touch a recording directly.

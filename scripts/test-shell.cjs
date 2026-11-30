@@ -260,6 +260,53 @@ app.whenReady().then(async () => {
   await run(main, `auth = null; window.desktop.noteAccount(null); true`)
   step('a note written under one account waits for that account')
 
+  // ---- the shortcut, chosen in Settings
+  const { keyLabel, noteShortcut } = require('../shell.js')
+  // What may be chosen: a modifier other than Shift, then one key; stored in one order.
+  assert.equal(noteShortcut('Alt+Control+K'), 'Control+Alt+K')
+  assert.equal(noteShortcut('Control+Shift+F9'), 'Control+Shift+F9')
+  for (const bad of ['K', 'Shift+K', 'Control+', 'Control+Control+K', 'Control+Enter', 'Control+Alt+KK', 'Hyper+K', '', null, 'x'.repeat(41)]) assert.equal(noteShortcut(bad), '', String(bad))
+  const first = await run(main, 'window.desktop.noteShortcut()')
+  assert.equal(first.isDefault, true)
+  assert.equal(first.key, shell.noteKey() || '')
+  const CHOSEN = 'Control+Alt+Shift+F11'
+  const chosen = await run(main, `window.desktop.noteShortcut({ set: ${JSON.stringify('Shift+Alt+Control+F11')} })`)
+  if (chosen.ok) {
+    assert.equal(chosen.key, CHOSEN, 'stored in one order whatever order it arrived in')
+    assert.equal(shell.noteKey(), CHOSEN)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'quick-note.json'), 'utf8')).shortcut, CHOSEN)
+    await until('the popover to show the new shortcut', async () => (await text(popover, 'note-key')) === keyLabel(CHOSEN))
+  } else {
+    // Another app on this computer holds it: refused in words, and nothing changed.
+    assert.equal(chosen.reason, 'taken')
+    assert.equal(shell.noteKey() || '', first.key)
+  }
+  const invalid = await run(main, `window.desktop.noteShortcut({ set: 'Shift+K' })`)
+  assert.deepEqual([invalid.ok, invalid.reason], [false, 'invalid'])
+  assert.equal(shell.noteKey() || '', chosen.ok ? CHOSEN : first.key, 'a refused choice changes nothing')
+  const off = await run(main, `window.desktop.noteShortcut({ set: 'off' })`)
+  assert.deepEqual([off.ok, off.off, off.key], [true, true, ''])
+  assert.equal(shell.noteKey(), null)
+  assert.equal(await text(popover, 'note-key'), '', 'no shortcut is shown when there is none')
+  // Settings: the row says so, and choosing keys there asks the system for them.
+  await run(main, `document.getElementById('settings-open').click(); true`)
+  await run(main, `(() => { const box = document.getElementById('note-key-on'); box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true })); return true })()`)
+  await until('the usual shortcut to come back', async () => (await run(main, 'window.desktop.noteShortcut()')).isDefault === true)
+  await run(main, `document.getElementById('note-key-change').click(); true`)
+  await until('the row to ask for keys', async () => /Press the new shortcut/.test(await text(main, 'note-key-status')))
+  await run(main, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', shiftKey: true, bubbles: true, cancelable: true })); true`)
+  await until('Shift alone to be refused in words', async () => /with a letter, a number or a function key/.test(await text(main, 'note-key-status')))
+  await run(main, `document.getElementById('note-key-change').click(); true`)
+  await run(main, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F12', code: 'F12', ctrlKey: true, altKey: true, shiftKey: true, bubbles: true, cancelable: true })); true`)
+  await until('the chosen keys to be answered', async () => {
+    const state = await run(main, 'window.desktop.noteShortcut()')
+    return state.key === 'Control+Alt+Shift+F12' || /in use by another app/.test(await text(main, 'note-key-status'))
+  })
+  await run(main, `document.getElementById('note-key-reset').click(); true`)
+  await until('Reset to bring back the usual shortcut', async () => (await run(main, 'window.desktop.noteShortcut()')).isDefault === true)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'quick-note.json'), 'utf8')).shortcut, 'default')
+  step('the shortcut is chosen in Settings, kept across restarts, can be turned off, and a refused choice changes nothing')
+
   // Escape puts the panel away.
   shell.showNote()
   await run(note, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); true`)

@@ -39,7 +39,22 @@ function keyLabel(accelerator) {
   const parts = String(accelerator || '').split('+').filter(Boolean)
   if (!parts.length) return ''
   if (IS_MAC) return parts.map((part) => ({ Control: '⌃', Alt: '⌥', Shift: '⇧', Command: '⌘' })[part] || part).join('')
-  return parts.map((part) => (part === 'Control' ? 'Ctrl' : part)).join('+')
+  return parts.map((part) => ({ Control: 'Ctrl', Super: 'Win' })[part] || part).join('+')
+}
+
+// A shortcut a person may choose for the quick note, in the one order it is stored in:
+// modifiers (at least one of Control, Alt, Command or the Windows key; Shift alone would
+// swallow a capital letter in every app), then one letter, digit, function key or Space.
+// Returns the accelerator, or '' when it is not one.
+const NOTE_MODIFIERS = IS_MAC ? ['Control', 'Alt', 'Shift', 'Command'] : ['Control', 'Alt', 'Shift', 'Super']
+function noteShortcut(value) {
+  if (typeof value !== 'string' || value.length > 40) return ''
+  const parts = value.split('+')
+  const key = parts.pop()
+  if (!/^([A-Z]|[0-9]|F([1-9]|1[0-9]|2[0-4])|Space)$/.test(key || '')) return ''
+  if (!parts.length || new Set(parts).size !== parts.length || parts.some((part) => !NOTE_MODIFIERS.includes(part))) return ''
+  if (!parts.some((part) => part !== 'Shift')) return ''
+  return [...NOTE_MODIFIERS.filter((part) => parts.includes(part)), key].join('+')
 }
 
 // The system's own glass behind a window: vibrancy on macOS, Mica and Acrylic on Windows 11
@@ -73,6 +88,7 @@ function createShell(options) {
   let barPlaced = false
   let note = null // the quick note panel
   let noteKey = null // the shortcut the system gave the app, or null
+  let noteChoice = 'default' // what the person asked for: 'default', 'off', or an accelerator
   let account = null // who is signed in, as the recorder page says
   let sending = null // the note being uploaded: { ref, timer }
   let retryTimer = null
@@ -219,6 +235,71 @@ function createShell(options) {
     bar.setPosition(Math.round(area.x + (area.width - width) / 2), area.y + 12, false)
     barPlaced = true
   }
+
+  // ---------------------------------------------------------------- quick note shortcut
+  // The person's choice is one small file. 'default' means the first of NOTE_KEYS the
+  // system will give; 'off' means no system-wide shortcut (New Note stays in the menus).
+  const noteChoiceFile = () => path.join(app.getPath('userData'), 'quick-note.json')
+  function readNoteChoice() {
+    try {
+      const stored = JSON.parse(fs.readFileSync(noteChoiceFile(), 'utf8'))
+      const value = stored && stored.shortcut
+      if (value === 'off' || value === 'default') return value
+      return noteShortcut(value) || 'default'
+    } catch {
+      return 'default'
+    }
+  }
+
+  // Ask the system for the shortcut. A shortcut belongs to whichever app asked first, so
+  // this can be refused; then the one held before is taken back and nothing changes.
+  function claimNoteKey(choice) {
+    const before = noteKey
+    if (before) { try { globalShortcut.unregister(before) } catch { /* already gone */ } }
+    noteKey = null
+    if (choice === 'off') return true
+    for (const key of choice === 'default' ? NOTE_KEYS : [choice]) {
+      try {
+        if (globalShortcut.register(key, showNote)) { noteKey = key; return true }
+      } catch {
+        // try the next one
+      }
+    }
+    if (before) { try { if (globalShortcut.register(before, showNote)) noteKey = before } catch { /* left without one */ } }
+    return false
+  }
+
+  // What Settings shows: the shortcut in use, what was asked for, and whether they differ.
+  const noteKeyStatus = (extra) => ({
+    key: noteKey || '',
+    label: keyLabel(noteKey),
+    choice: noteChoice,
+    off: noteChoice === 'off',
+    isDefault: noteChoice === 'default',
+    // Asked for one shortcut and holding another: the one asked for was taken at startup.
+    wanted: noteChoice !== 'off' && noteChoice !== 'default' && noteChoice !== noteKey ? keyLabel(noteChoice) : '',
+    ...extra,
+  })
+
+  // request: nothing (read), or { set: 'default' | 'off' | accelerator }.
+  options.handle('note:shortcut', (event, request) => {
+    if (!isRecorderFrame(event.senderFrame)) return null
+    if (!request || request.set === undefined) return noteKeyStatus({ ok: true })
+    const choice = request.set === 'default' || request.set === 'off' ? request.set : noteShortcut(request.set)
+    if (!choice) return noteKeyStatus({ ok: false, reason: 'invalid' })
+    if (!claimNoteKey(choice)) {
+      return noteKeyStatus({ ok: false, reason: choice === 'default' ? 'none_free' : 'taken', asked: choice === 'default' ? '' : keyLabel(choice) })
+    }
+    noteChoice = choice
+    try {
+      fs.writeFileSync(noteChoiceFile(), JSON.stringify({ shortcut: choice }))
+    } catch (e) {
+      void log(`note: shortcut choice not saved (${(e && e.message) || e})`)
+    }
+    buildMenus()
+    broadcast()
+    return noteKeyStatus({ ok: true })
+  })
 
   // ---------------------------------------------------------------- quick note
   // A small panel over whatever is in front: type, Enter, gone. Upper middle of the screen
@@ -488,14 +569,10 @@ function createShell(options) {
     if (!app.requestSingleInstanceLock()) { quitting = true; app.quit(); return false }
     app.on('second-instance', () => showMain())
     app.on('before-quit', () => { quitting = true; syncBar() })
-    for (const key of NOTE_KEYS) {
-      try {
-        if (globalShortcut.register(key, showNote)) { noteKey = key; break }
-      } catch {
-        // try the next one
-      }
-    }
-    if (!noteKey) void log('note: no shortcut could be registered; New Note is in the menus')
+    noteChoice = readNoteChoice()
+    // The person's own shortcut may have been taken by another app since: the default then.
+    if (!claimNoteKey(noteChoice) && noteChoice !== 'default') claimNoteKey('default')
+    if (!noteKey && noteChoice !== 'off') void log('note: no shortcut could be registered; New Note is in the menus')
     app.on('will-quit', () => globalShortcut.unregisterAll())
     app.on('activate', () => showMain())
     try {
@@ -553,4 +630,4 @@ function windowChrome(dark) {
   }
 }
 
-module.exports = { createShell, windowChrome, isNewer, keyLabel, glassQuery, HAS_GLASS }
+module.exports = { createShell, windowChrome, isNewer, keyLabel, noteShortcut, glassQuery, HAS_GLASS }

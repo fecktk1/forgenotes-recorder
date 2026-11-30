@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('desktop', {
   // says who is signed in, and answers each note it was handed: { ref, ok, reason }.
   noteAccount: (userId) => ipcRenderer.send('shell:note-account', userId),
   noteResult: (result) => ipcRenderer.send('shell:note-result', result),
+  // The quick note shortcut: nothing to read it, { set: 'default' | 'off' | accelerator } to change it.
+  noteShortcut: (request) => ipcRenderer.invoke('note:shortcut', request),
   checkForUpdates: (request) => ipcRenderer.invoke('update:check', request),
   // A menu drawn by the system at the pointer: [{ id, label, enabled } | { type: 'separator' }].
   // Resolves to the chosen id, or null.

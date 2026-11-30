@@ -70,7 +70,7 @@ A personal note (a thought, an idea) that belongs to no meeting. Press **Alt+Shi
 
 - The note is written to this computer first (`notes-outbox.json` in the app data folder) and uploaded after, so it is never lost to a dropped connection, being signed out or a quit. It is removed from this computer only when the server has it.
 - A note written while signed in is uploaded only to that account. A note written while signed out is uploaded to the account that signs in next.
-- If another app already holds the shortcut, ForgeNotes takes its second choice (the menus show which one it got). If neither is free, New Note is still in the menus.
+- Change the shortcut, or turn it off, in Settings under Quick notes: press Change, then the keys (a modifier other than Shift alone, with a letter, a number or a function key). If another app already holds the shortcut, ForgeNotes says so and keeps the one it had. With the usual shortcut, it takes its second choice when the first is held, and the menus show which one it got.
 - Notes are private to the account and are read at notes.thecontentforge.io under Notes.
 
 ## Building an installer
