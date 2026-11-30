@@ -12,6 +12,14 @@ contextBridge.exposeInMainWorld('desktop', {
     return () => ipcRenderer.removeListener('shell:command', handler)
   },
   // Ask for an update check now: { quiet } keeps main from showing its own message.
+  // Quick notes (shell.js keeps them on this computer; this page uploads them). The page
+  // says who is signed in, and answers each note it was handed: { ref, ok, reason }.
+  noteAccount: (userId) => ipcRenderer.send('shell:note-account', userId),
+  noteResult: (result) => ipcRenderer.send('shell:note-result', result),
+  // The few latest notes ([{ id, title, at }]), for the popover and the macOS widget.
+  noteSnapshot: (rows) => ipcRenderer.send('shell:note-snapshot', rows),
+  // The quick note shortcut: nothing to read it, { set: 'default' | 'off' | accelerator } to change it.
+  noteShortcut: (request) => ipcRenderer.invoke('note:shortcut', request),
   checkForUpdates: (request) => ipcRenderer.invoke('update:check', request),
   // A menu drawn by the system at the pointer: [{ id, label, enabled } | { type: 'separator' }].
   // Resolves to the chosen id, or null.

@@ -1,4 +1,4 @@
-/* The popover and the floating bar. Shared by the macOS and Windows apps: keep the two
+/* The popover, the floating bar and the quick note. Shared by the macOS and Windows apps: keep the two
    copies identical. Colour and type come from ../tokens.css.
 
    Each is a small frameless window that the system rounds, shadows and fills with its own
@@ -42,6 +42,7 @@ html.win .seg button { height: 28px; border-radius: 4px; }
 .links button { min-height: 28px; padding: 4px 6px; border: 0; border-radius: var(--radius-sm); background: none; text-align: left; white-space: nowrap; transition: background 0.1s; }
 .links button:hover { background: var(--hover); }
 .links button:active { background: var(--press); }
+.links button .key { float: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 .title { font: 600 16px/1.25 var(--display); padding-bottom: 10px; }
 .clockrow { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
@@ -84,3 +85,10 @@ html.win .b { height: 32px; }
 .drawer { padding: 2px 14px 12px; line-height: 1.5; }
 .drawer .cap { display: block; margin-bottom: 2px; font-size: 0.88em; color: var(--muted); }
 .drawer .b { margin-top: 8px; }
+
+/* ── Quick note ────────────────────────────────────────────────────────────── */
+.qn { padding: 14px 16px 10px; }
+.qn textarea { display: block; width: 100%; min-height: 48px; max-height: 220px; padding: 0; border: 0; background: none; color: var(--text); font: 400 16px/1.45 var(--display); resize: none; outline: none; overflow-y: auto; }
+.qn textarea::placeholder { color: var(--faint); }
+.qn-foot { margin-top: 8px; font-size: 0.88em; }
+.qn-foot.strong { color: var(--text); font-weight: 500; white-space: normal; }

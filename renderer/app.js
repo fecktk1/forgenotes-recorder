@@ -120,6 +120,8 @@ function setAuth(data) {
     email: (data.user && data.user.email) || (auth && auth.email) || '',
   }
   window.desktop.secureSet(data.refresh_token)
+  window.desktop.noteAccount?.(auth.user_id || null)
+  scheduleNoteSnapshot(1500)
   void analytics?.identify(auth.user_id).then(value => { $('analytics-choice').checked = value })
 }
 
@@ -133,6 +135,8 @@ async function signOut() {
   analytics?.reset()
   $('analytics-choice').checked = false
   auth = null
+  window.desktop.noteAccount?.(null)
+  window.desktop.noteSnapshot?.([])
   stopPreflightMeter()
   await window.desktop.secureClear()
   hide('recorder-view')
@@ -196,6 +200,54 @@ async function callRpc(name, args, expectedUser) {
   }
   return data
 }
+
+// ---------------------------------------------------------------- the latest notes
+// The popover (and on macOS the widget) show the few latest notes. Only an id, a one-line
+// title and a time leave this page. Asked for after sign-in, after a note is uploaded, and
+// every ten minutes while signed in; a failure leaves what was shown.
+let noteSnapshotTimer = null
+function scheduleNoteSnapshot(delayMs) {
+  clearTimeout(noteSnapshotTimer)
+  noteSnapshotTimer = setTimeout(refreshNoteSnapshot, delayMs)
+}
+async function refreshNoteSnapshot() {
+  if (!auth || !window.desktop.noteSnapshot) return
+  const user = auth.user_id
+  try {
+    const page = await callRpc('forgenotes_notes_page', { p_view: 'all', p_project_id: null, p_tag: null, p_query: null, p_limit: 5, p_offset: 0 }, user)
+    if (!auth || auth.user_id !== user) return
+    const rows = Array.isArray(page && page.rows) ? page.rows : []
+    window.desktop.noteSnapshot(rows.map((row) => ({
+      id: row.id,
+      // A note with no title is named by its first line.
+      title: String(row.title || '').trim() || String(row.preview || '').split('\n').map((line) => line.trim()).find(Boolean) || '',
+      at: row.last_entry_at,
+    })))
+  } catch {
+    // offline, or the session is being renewed: the next tick tries again
+  }
+}
+setInterval(() => { if (auth) void refreshNoteSnapshot() }, 10 * 60 * 1000)
+
+// ---------------------------------------------------------------- quick notes
+// The shell keeps a quick note on this computer the moment it is written, then hands it
+// here to upload, one at a time. It is answered either way; the shell removes its copy only
+// on "ok", and tries again later otherwise. The note's ref makes a repeat harmless: the
+// server stores one note per ref.
+window.desktop.onShellCommand?.(async (command) => {
+  if (!command || command.type !== 'note' || typeof command.ref !== 'string' || typeof command.text !== 'string') return
+  const answer = (ok, reason) => window.desktop.noteResult?.({ ref: command.ref, ok, reason })
+  if (!auth) { answer(false, 'signed_out'); return }
+  try {
+    await callRpc('forgenotes_note_capture', { p_text: command.text, p_client_ref: command.ref, p_source: 'windows' })
+    answer(true)
+    // The new note belongs in the list the popover shows.
+    scheduleNoteSnapshot(800)
+  } catch (e) {
+    // No status: the request never got an answer (offline, or the sign-in could not be renewed).
+    answer(false, e && e.httpStatus ? `${e.httpStatus} ${String(e.message || '').slice(0, 60)}` : 'offline')
+  }
+})
 
 // ---------------------------------------------------------------- recorder view
 async function enterRecorder() {
