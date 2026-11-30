@@ -204,8 +204,11 @@ function createWindow() {
 }
 
 // ---------- IPC: config ----------
+// Where notes are read on the web, as the config says (the shell opens a note there).
+let notesHost = ''
 handle('config:get', async () => {
   const cfg = await loadConfig()
+  notesHost = cfg.forgenotesHost || ''
   return {
     supabaseUrl: cfg.supabaseUrl || '',
     supabaseAnonKey: cfg.supabaseAnonKey || '',
@@ -483,6 +486,7 @@ const isRecorderFrame = (frame) =>
 const shell = createShell({
   getMainWindow: () => mainWindow,
   isRecorderFrame,
+  notesHost: () => notesHost,
   handle,
   getUpdater: () => autoUpdater,
   log: appendLog,

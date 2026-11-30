@@ -8,6 +8,13 @@
   document.documentElement.classList.add(api.platform === 'darwin' ? 'mac' : 'win')
   if (new URLSearchParams(location.search).get('glass') === '1') document.documentElement.classList.add('glass')
   const show = (id, on) => el(id).classList.toggle('hidden', !on)
+  // "Today", or the day and month: a note's time in the fewest words.
+  function dayLabel(iso) {
+    const date = new Date(iso)
+    if (!iso || Number.isNaN(date.getTime())) return ''
+    if (date.toDateString() === new Date().toDateString()) return 'Today'
+    return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  }
   let state = null
 
   function render(next) {
@@ -55,6 +62,20 @@
       show('recent-block', (state.recent || []).length > 0)
     }
     el('note-key').textContent = (state.notes && state.notes.key) || ''
+    // The latest notes: each opens on the web, where notes are read and edited.
+    const latest = (state.notes && state.notes.recent) || []
+    const list = el('notes')
+    list.replaceChildren()
+    for (const item of latest) {
+      const row = document.createElement('button')
+      row.type = 'button'
+      const name = document.createElement('span'); name.className = 'n one'; name.textContent = item.title
+      const when = document.createElement('span'); when.className = 'm'; when.textContent = dayLabel(item.at)
+      row.append(name, when)
+      row.onclick = () => api.command({ type: 'open-note', id: item.id })
+      list.appendChild(row)
+    }
+    show('notes-block', !recording && latest.length > 0)
   }
 
   el('go').onclick = () => {

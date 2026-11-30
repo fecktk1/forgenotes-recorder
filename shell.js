@@ -26,7 +26,35 @@ const SURFACE_DIR = path.join(__dirname, 'renderer', 'surfaces')
 const STORE_PAGE = 'ms-windows-store://pdp/?productid=9P45688V8XJJ' // ForgeNotes in the Microsoft Store
 // What a surface may ask for. Anything else is dropped.
 const TO_RECORDER = new Set(['start', 'stop', 'pause', 'mode', 'keep', 'captions', 'title'])
-const TO_SHELL = new Set(['recordings', 'settings', 'open', 'updates', 'hide', 'quit', 'new-note', 'note'])
+const TO_SHELL = new Set(['recordings', 'settings', 'open', 'updates', 'hide', 'quit', 'new-note', 'note', 'open-note'])
+// Links other things on this computer can open: forgenotes-recorder://note/new (the quick
+// note panel) and forgenotes-recorder://note/<id> (that note, in the browser). The macOS
+// widget uses them; so can a shortcut or a script.
+const LINK_SCHEME = 'forgenotes-recorder'
+const NOTE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// What a link asks for: { type: 'new-note' }, { type: 'open-note', id }, or null.
+function parseLink(value) {
+  if (typeof value !== 'string' || value.length > 200) return null
+  const match = /^forgenotes-recorder:\/\/note\/([A-Za-z0-9-]+)\/?$/i.exec(value.trim())
+  if (!match) return null
+  if (match[1].toLowerCase() === 'new') return { type: 'new-note' }
+  return NOTE_ID.test(match[1]) ? { type: 'open-note', id: match[1].toLowerCase() } : null
+}
+
+// The few latest notes, as the recorder page reports them: only an id, a one-line title and
+// a time ever leave the page, and only for the signed-in account.
+function cleanNoteList(value) {
+  if (!Array.isArray(value)) return []
+  const list = []
+  for (const row of value.slice(0, 5)) {
+    if (!row || typeof row.id !== 'string' || !NOTE_ID.test(row.id)) continue
+    const title = String(row.title || '').replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)
+    const at = typeof row.at === 'string' && Number.isFinite(Date.parse(row.at)) ? new Date(row.at).toISOString() : null
+    list.push({ id: row.id.toLowerCase(), title: title || 'Untitled note', at })
+  }
+  return list
+}
 const STOP_FOR_QUIT_MS = 20000
 // The quick note shortcut: the first of these the system lets the app have. Another app
 // may already hold one (a shortcut belongs to whoever asked first).
@@ -89,6 +117,10 @@ function createShell(options) {
   let note = null // the quick note panel
   let noteKey = null // the shortcut the system gave the app, or null
   let noteChoice = 'default' // what the person asked for: 'default', 'off', or an accelerator
+  let recentNotes = [] // the latest notes, for the popover and the macOS widget
+  let pendingLink = null // a link that arrived before the app was ready
+  let started = false
+  let openExternal = (url) => desktop.openExternal(url)
   let account = null // who is signed in, as the recorder page says
   let sending = null // the note being uploaded: { ref, timer }
   let retryTimer = null
@@ -176,10 +208,27 @@ function createShell(options) {
     return Boolean(frame) && !frame.parent && surfaces().some((w) => w.webContents === event.sender)
   }
   // What the surfaces are shown: the recorder's state, and how the quick note stands.
-  const shared = () => ({ ...state, notes: { waiting: notes().count(), key: keyLabel(noteKey) } })
+  const shared = () => ({ ...state, notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) } })
   function broadcast() {
     const next = shared()
     for (const w of surfaces()) w.webContents.send('surface:state', next)
+    publishNotes()
+  }
+
+  // The macOS widget reads a small file the app keeps (main.js says where). Written only
+  // when it would change, and never with anything but ids, titles and times.
+  let lastPublished = ''
+  function publishNotes() {
+    if (typeof options.writeNotesSnapshot !== 'function') return
+    const snapshot = { signedIn: Boolean(state.signedIn), key: keyLabel(noteKey), waiting: notes().count(), notes: state.signedIn ? recentNotes : [] }
+    const text = JSON.stringify(snapshot)
+    if (text === lastPublished) return
+    lastPublished = text
+    try {
+      options.writeNotesSnapshot({ ...snapshot, updatedAt: new Date().toISOString() })
+    } catch (e) {
+      void log(`note: widget snapshot not written (${(e && e.message) || e})`)
+    }
   }
 
   // The popover hangs from the icon: under the menu bar on macOS, above the tray on Windows.
@@ -301,6 +350,33 @@ function createShell(options) {
     return noteKeyStatus({ ok: true })
   })
 
+  // ---------------------------------------------------------------- notes: list and links
+  ipcMain.on('shell:note-snapshot', (event, rows) => {
+    if (!isRecorderFrame(event.senderFrame)) return
+    recentNotes = cleanNoteList(rows)
+    broadcast()
+  })
+
+  // A note is read and edited on the web: open it there.
+  function openNote(id) {
+    if (typeof id !== 'string' || !NOTE_ID.test(id)) return
+    const host = String((typeof options.notesHost === 'function' && options.notesHost()) || 'https://notes.thecontentforge.io').replace(/\/+$/, '')
+    if (!/^https:\/\//.test(host)) return
+    void Promise.resolve(openExternal(`${host}/notes/personal/${id.toLowerCase()}`)).catch(() => {})
+  }
+
+  function followLink(url) {
+    const link = parseLink(url)
+    if (!link) return false
+    if (!started) { pendingLink = url; return true }
+    if (link.type === 'new-note') showNote()
+    else openNote(link.id)
+    return true
+  }
+  // macOS hands a link to the running app (or the app it launches) with this event, which
+  // can fire before the app is ready. Windows passes it as an argument: see 'second-instance'.
+  app.on('open-url', (event, url) => { if (followLink(url)) event.preventDefault() })
+
   // ---------------------------------------------------------------- quick note
   // A small panel over whatever is in front: type, Enter, gone. Upper middle of the screen
   // the pointer is on. On macOS it is a panel, so the app that was in front stays in front.
@@ -421,6 +497,9 @@ function createShell(options) {
       keepNote(event, command.text)
     } else if (type === 'new-note') {
       showNote()
+    } else if (type === 'open-note') {
+      openNote(String(command.id || ''))
+      if (alive(popover)) popover.hide()
     } else if (type === 'hide' && alive(note) && event.sender === note.webContents) {
       note.hide()
     } else if (TO_SHELL.has(type)) {
@@ -567,7 +646,14 @@ function createShell(options) {
   function start() {
     // One recorder per profile: a second copy would write to the same recordings folder.
     if (!app.requestSingleInstanceLock()) { quitting = true; app.quit(); return false }
-    app.on('second-instance', () => showMain())
+    app.on('second-instance', (_event, argv) => {
+      // On Windows a link opens a second copy, which hands its arguments here and quits.
+      const link = (Array.isArray(argv) ? argv : []).find((arg) => typeof arg === 'string' && arg.toLowerCase().startsWith(`${LINK_SCHEME}://`))
+      if (!link || !followLink(link)) showMain()
+    })
+    // Registered by the installed app only: in development this would point the scheme at
+    // the bare Electron binary.
+    if (app.isPackaged) { try { app.setAsDefaultProtocolClient(LINK_SCHEME) } catch { /* links are a convenience */ } }
     app.on('before-quit', () => { quitting = true; syncBar() })
     noteChoice = readNoteChoice()
     // The person's own shortcut may have been taken by another app since: the default then.
@@ -589,6 +675,12 @@ function createShell(options) {
     }
     buildMenus()
     nativeTheme.on('updated', () => { for (const fn of themeListeners) fn(nativeTheme.shouldUseDarkColors) })
+    started = true
+    // A link that launched the app (macOS 'open-url' before ready, or a Windows argument).
+    const first = pendingLink || process.argv.find((arg) => typeof arg === 'string' && arg.toLowerCase().startsWith(`${LINK_SCHEME}://`))
+    pendingLink = null
+    if (first) setTimeout(() => followLink(first), 600)
+    publishNotes()
     return true
   }
 
@@ -610,6 +702,10 @@ function createShell(options) {
     togglePopover,
     showNote,
     notes: () => notes().list(),
+    recentNotes: () => recentNotes.map((row) => ({ ...row })),
+    followLink,
+    // Tests replace what opens a web page, so nothing leaves the test.
+    setOpener: (fn) => { openExternal = fn },
     noteKey: () => noteKey,
     trayMenu: () => (tray && tray.__menu) || null,
   }
@@ -630,4 +726,4 @@ function windowChrome(dark) {
   }
 }
 
-module.exports = { createShell, windowChrome, isNewer, keyLabel, noteShortcut, glassQuery, HAS_GLASS }
+module.exports = { createShell, windowChrome, isNewer, keyLabel, noteShortcut, parseLink, cleanNoteList, glassQuery, HAS_GLASS }

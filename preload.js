@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('desktop', {
   // says who is signed in, and answers each note it was handed: { ref, ok, reason }.
   noteAccount: (userId) => ipcRenderer.send('shell:note-account', userId),
   noteResult: (result) => ipcRenderer.send('shell:note-result', result),
+  // The few latest notes ([{ id, title, at }]), for the popover and the macOS widget.
+  noteSnapshot: (rows) => ipcRenderer.send('shell:note-snapshot', rows),
   // The quick note shortcut: nothing to read it, { set: 'default' | 'off' | accelerator } to change it.
   noteShortcut: (request) => ipcRenderer.invoke('note:shortcut', request),
   checkForUpdates: (request) => ipcRenderer.invoke('update:check', request),

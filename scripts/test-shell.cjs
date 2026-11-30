@@ -260,6 +260,40 @@ app.whenReady().then(async () => {
   await run(main, `auth = null; window.desktop.noteAccount(null); true`)
   step('a note written under one account waits for that account')
 
+  // ---- the latest notes in the popover, and links
+  const { parseLink, cleanNoteList } = require('../shell.js')
+  const N1 = 'aaaaaaaa-1111-4222-8333-444444444444'
+  assert.deepEqual(parseLink('forgenotes-recorder://note/new'), { type: 'new-note' })
+  assert.deepEqual(parseLink(`FORGENOTES-RECORDER://note/${N1.toUpperCase()}/`), { type: 'open-note', id: N1 })
+  for (const bad of ['forgenotes-recorder://note/', 'forgenotes-recorder://note/../x', 'forgenotes-recorder://settings', `https://evil.example/note/${N1}`, 'forgenotes-recorder://note/new?x=1', '', null, 'x'.repeat(300)]) assert.equal(parseLink(bad), null, String(bad))
+  assert.deepEqual(cleanNoteList([{ id: N1, title: '  Pricing\n idea  ', at: '2026-11-30T10:00:00Z' }, { id: 'nope', title: 'x' }, null, { id: N1.toUpperCase(), title: '', at: 'never' }]),
+    [{ id: N1, title: 'Pricing idea', at: '2026-11-30T10:00:00.000Z' }, { id: N1, title: 'Untitled note', at: null }])
+  assert.equal(cleanNoteList('nope').length, 0)
+  const opened = []
+  shell.setOpener((url) => { opened.push(url) })
+  // The recorder page reports the latest notes; the popover lists three of them.
+  await run(main, `window.desktop.noteSnapshot([1, 2, 3, 4].map((n) => ({ id: 'aaaaaaaa-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString(), text: 'never leaves the page' }))); true`)
+  await until('the shell to hold the list', () => shell.recentNotes().length === 4)
+  assert.equal(JSON.stringify(shell.recentNotes()).includes('never leaves'), false, 'only id, title and time are kept')
+  await until('the popover to list them', async () => (await run(popover, `document.querySelectorAll('#notes button').length`)) === 3)
+  assert.equal(await run(popover, `document.querySelector('#notes button .n').textContent + '|' + document.querySelector('#notes button .m').textContent`), 'Note 1|Today')
+  await until('the popover to fit its taller page', () => fitted(popover))
+  await run(popover, `document.querySelector('#notes button').click(); true`)
+  await until('the note to be opened on the web', () => opened.length === 1)
+  assert.match(opened[0], /^https:\/\/[^/]+\/notes\/personal\/aaaaaaaa-1111-4222-8333-444444444441$/)
+  // A surface cannot make the app open anything but a note of that shape.
+  await run(popover, `window.surface.command({ type: 'open-note', id: '../../evil' }); window.surface.command({ type: 'open-note', id: 'https://evil.example' }); true`)
+  await sleep(200)
+  assert.equal(opened.length, 1)
+  // Links: the capture panel, a note, and nothing else.
+  assert.equal(shell.followLink('forgenotes-recorder://note/' + N1), true)
+  assert.equal(opened.length, 2)
+  assert.equal(shell.followLink('forgenotes-recorder://quit'), false)
+  assert.equal(shell.followLink('forgenotes-recorder://note/new'), true)
+  await until('the link to open the capture panel', () => shell.windows().note && shell.windows().note.isVisible())
+  shell.windows().note.hide()
+  step('the popover lists the latest notes, a note opens on the web, and links do only those two things')
+
   // ---- the shortcut, chosen in Settings
   const { keyLabel, noteShortcut } = require('../shell.js')
   // What may be chosen: a modifier other than Shift, then one key; stored in one order.
