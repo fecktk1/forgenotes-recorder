@@ -45,7 +45,8 @@
       "notes-outbox.js",
       "calendar-schedule.js",
       "window-size.js",
-      "calendar-service.js"
+      "calendar-service.js",
+      "!node_modules/tar/**"
     ],
     "directories": {
       "output": "release"
