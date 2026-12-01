@@ -483,6 +483,7 @@ if (process.platform === 'win32' && !process.windowsStore) app.setAppUserModelId
 // Tray icon and popover, the floating bar, the menus and Check for updates (shell.js).
 const isRecorderFrame = (frame) =>
   Boolean(frame) && !frame.parent && Boolean(mainWindow) && !mainWindow.isDestroyed() && frame === mainWindow.webContents.mainFrame && isAppPage(frame.url)
+let calendar = null // meeting reminders from the calendar (below)
 const shell = createShell({
   getMainWindow: () => mainWindow,
   isRecorderFrame,
@@ -490,6 +491,9 @@ const shell = createShell({
   handle,
   getUpdater: () => autoUpdater,
   log: appendLog,
+  // The next meetings on the calendar in the tray popover, with Record beside each.
+  meetings: () => (calendar ? calendar.upcoming() : []),
+  recordMeeting: (key) => { if (calendar) calendar.recordFromList(key) },
   // The page refuses to unload while it records, and Windows then drops a Quit without a
   // word: the shell asks instead, and Stop and Quit saves the recording first.
   quitWhileRecording: 'ask',
@@ -501,12 +505,12 @@ shell.onTheme((dark) => {
   mainWindow.setTitleBarOverlay(chrome.titleBarOverlay)
 })
 
-// ---------- calendar prompt to record ----------
+// ---------- meeting reminders from the calendar ----------
 // Reminds the signed-in person a minute before a meeting on their connected calendar and,
 // when they chose it, starts recording by itself (calendar-service.js; the decisions are
-// calendar-prompt.js). Nothing happens while signed out or without a connected calendar.
+// calendar-schedule.js, shared with the macOS app). Nothing happens while signed out or
+// without a connected calendar.
 const { createCalendarService } = require('./calendar-service')
-let calendar = null
 
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 
@@ -523,17 +527,18 @@ app.whenReady().then(() => {
     loadConfig,
     dataDir: USER_DATA(),
     log: appendLog,
+    changed: () => shell.refresh(),
     icon: path.join(__dirname, 'icon.png'),
   })
   // Development and tests only, as for the shell: a way to reach it from a script.
   if (!app.isPackaged) global.__forgenotesCalendar = calendar
   createWindow()
-  mainWindow.on('focus', () => calendar.focused())
+  mainWindow.on('focus', () => calendar.poke())
   app.on('will-quit', () => calendar.stop())
   powerMonitor.on('suspend', () => sendPower('suspend'))
   powerMonitor.on('resume', () => {
     sendPower('resume')
-    calendar.resumed()
+    calendar.poke()
   })
   // Check GitHub Releases for a newer version, download it, and install on next quit.
   // Unsigned is fine on Windows: electron-updater verifies the download by sha512.

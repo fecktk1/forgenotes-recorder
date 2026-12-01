@@ -1,34 +1,66 @@
-// Calendar prompt to record, in the main process: reads the signed-in person's upcoming
-// meetings, reminds them a minute before one starts ("<title> is starting. Record?") and, when
-// they chose it, starts recording at the start by itself. Nothing is added to the call: the
-// recording is this computer's microphone and call audio, as when Start is pressed.
+// Meeting reminders from the calendar, in the main process: reads the signed-in person's
+// upcoming meetings, reminds them a minute before one starts ("<title> is starting. Record?")
+// and, when they chose it, starts recording at the start by itself. Nothing is added to the
+// call: the recording is this computer's microphone and call audio, as when Start is pressed.
 //
-// The decisions are calendar-prompt.js (pure, tested). This file is the plumbing around them:
+// Which meeting and when is calendar-schedule.js, the same file as in the macOS app, so one
+// person using both gets the same decisions. This file is the Windows plumbing around it:
 //   - the events come from forgenotes_upcoming_events (PostgREST, as the person). The page
 //     holds the sign-in and hands main its access token (calendar:auth), and a fresh one when
 //     asked (calendar:need-token). Signed out, main has no token and does nothing.
-//   - every few minutes while signed in, and at sign-in, when the window is focused and when
-//     the computer wakes; errors back off up to half an hour. A person without the calendar
-//     (not Pro, or nothing connected) gets an empty list and nothing else happens.
-//   - a clock tick every TICK_MS asks calendar-prompt.js what to do now.
+//   - every 5 minutes while signed in, and at sign-in; on window focus and on wake when the
+//     list is more than a minute old. Errors wait 1, 2, 5, 15, then 30 minutes and are logged
+//     once. A person without the calendar (not Pro, or nothing connected) gets an empty list
+//     and nothing else happens. (The timings are the macOS app's.)
+//   - decide() is asked again at the moment it names (at least every 30 seconds).
+//   - the meetings already handled are kept on disk, so a restart does not ask again.
 //   - the notifications, and what their buttons do: Record brings the window forward and
-//     starts an Online call recording titled after the event; Stop stops one that started
-//     by itself.
+//     starts an Online call recording titled after the event; a click on the notification
+//     itself opens the window with the title filled in, without recording (the Record button
+//     is always on a Windows notification); Stop stops one that started by itself.
+//   - the next meetings for the tray popover (shell.js: meetings / recordMeeting) and the
+//     main window's Coming up list.
 // Electron's Notification and ipcMain are passed in, so nothing here imports Electron.
 'use strict'
 
 const fs = require('node:fs')
 const path = require('node:path')
-const cal = require('./calendar-prompt')
+const schedule = require('./calendar-schedule')
 
-const TICK_MS = 10 * 1000
-const TOKEN_MARGIN_MS = 90 * 1000 // a token this close to expiry is renewed first
+const MINUTE = 60 * 1000
+const FETCH_EVERY_MS = 5 * MINUTE
+const FETCH_SOON_MS = MINUTE // focus or waking asks again if the list is older than this
+const BACKOFF_MS = [MINUTE, 2 * MINUTE, 5 * MINUTE, 15 * MINUTE, 30 * MINUTE]
+const TICK_MAX_MS = 30 * 1000
+const TOKEN_MARGIN_MS = 60 * 1000 // a token this close to expiry is renewed first
 const TOKEN_WAIT_MS = 15 * 1000
-const FOCUS_REFRESH_MS = 60 * 1000 // focusing the window asks again at most this often
 const START_ANSWER_MS = 20 * 1000 // how long the page has to say whether recording started
 const FETCH_TIMEOUT_MS = 20 * 1000
 const WINDOW = '24 hours'
 const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// The words on the notifications. Plain: ForgeNotes reminds you, or records on this computer.
+function reminderText(event, now) {
+  const begun = event.startsAt <= now
+  return { title: `${schedule.titleOf(event)} ${begun ? 'has started' : 'is starting'}. Record?`, body: 'Press Record to record it on this computer.', action: 'Record' }
+}
+function startedText(event) {
+  return { title: 'Recording started', body: `${schedule.titleOf(event)} began, so ForgeNotes started recording on this computer.`, action: 'Stop' }
+}
+function startFailedText(event) {
+  return { title: 'Recording did not start', body: `${schedule.titleOf(event)} began. Open ForgeNotes to start recording.` }
+}
+
+// "Now", "In 5 min", the time today, or "Tomorrow, <time>" (the list covers the next day).
+function whenLabel(item, now) {
+  const at = Date.parse(item.at)
+  if (item.now || at <= now) return 'Now'
+  const minutes = Math.ceil((at - now) / MINUTE)
+  if (minutes < 60) return `In ${minutes} min`
+  const d = new Date(at)
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  return d.toDateString() === new Date(now).toDateString() ? time : `Tomorrow, ${time}`
+}
 
 // options:
 //   ipcMain, Notification     from Electron
@@ -40,6 +72,7 @@ const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 //   loadConfig()              { supabaseUrl, supabaseAnonKey }
 //   dataDir                   where the setting and the handled meetings are kept
 //   log(line)                 the diagnostics log
+//   changed()                 the next meetings changed (the shell redraws the popover), optional
 //   icon                      the notification icon (path), optional
 //   now(), fetch              for tests
 function createCalendarService(options) {
@@ -50,27 +83,29 @@ function createCalendarService(options) {
   const settingsFile = path.join(dataDir, 'calendar.json')
   const handledFile = path.join(dataDir, 'calendar-handled.json')
 
-  let settings = cal.normalizeSettings(readJson(settingsFile))
-  let handled = cal.pruneHandled(readJson(handledFile)?.handled, now())
+  let settings = schedule.normalizeSettings(readJson(settingsFile))
+  let handled = readHandled()
   let auth = null // { userId, accessToken, expiresAt }
   let events = []
   let failures = 0
+  let lastProblem = ''
+  let fetchedAt = 0
   let fetchTimer = null
   let tickTimer = null
   let inFlight = null
-  let lastRefreshAt = 0
   let tokenWaiters = []
   let lastList = ''
   let starting = null // a start asked of the page: { key, event, origin, at }
   let autoRecording = null // the "Recording started" notification of a recording that started by itself
   let recordingNow = false
   let stopped = false
-  const reminders = new Map() // occurrence key -> Notification, kept referenced for their buttons
+  const reminders = new Map() // event key -> Notification, kept referenced for their buttons
 
   const window = () => { const w = getMainWindow(); return w && !w.isDestroyed() ? w : null }
   const active = () => Boolean(auth) && settings.remind && !stopped
   const recording = () => Boolean(isRecording())
   const send = (channel, payload) => { const w = window(); if (w) w.webContents.send(channel, payload) }
+  const findEvent = (key) => events.find((e) => e.key === key) || null
 
   function readJson(file) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
@@ -79,26 +114,30 @@ function createCalendarService(options) {
   function writeJson(file, value) {
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true })
-      fs.writeFileSync(file, JSON.stringify(value))
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify(value))
+      fs.renameSync(`${file}.tmp`, file)
     } catch (e) {
       log(`could not save ${path.basename(file)} (${(e && e.message) || e})`)
     }
   }
 
-  function markHandled(keys) {
-    for (const key of keys) {
-      const event = events.find((e) => cal.occurrenceKey(e) === key)
-      handled.set(key, event ? event.endsAt : now())
-    }
-    handled = cal.pruneHandled([...handled.entries()], now())
-    writeJson(handledFile, { handled: [...handled.entries()] })
+  function readHandled() {
+    const stored = readJson(handledFile)
+    const value = stored && stored.handled && typeof stored.handled === 'object' && !Array.isArray(stored.handled) ? stored.handled : {}
+    const clean = {}
+    for (const [key, at] of Object.entries(value).slice(0, 1000)) if (typeof key === 'string' && key.length <= 400) clean[key] = Number(at) || 0
+    return schedule.remember(clean, [], now())
   }
 
-  const findEvent = (key) => events.find((e) => cal.occurrenceKey(e) === key) || null
+  function markHandled(keys) {
+    if (!keys.length) return
+    handled = schedule.remember(handled, keys, now())
+    writeJson(handledFile, { handled })
+  }
 
   // ---------------------------------------------------------------- sign-in
   function setAuth(value) {
-    const next = value && typeof value === 'object' && typeof value.accessToken === 'string' && value.accessToken.length < 16000 &&
+    const next = value && typeof value === 'object' && typeof value.accessToken === 'string' && value.accessToken && value.accessToken.length < 16000 &&
       typeof value.userId === 'string' && USER_ID.test(value.userId) && Number.isFinite(Number(value.expiresAt))
       ? { userId: value.userId.toLowerCase(), accessToken: value.accessToken, expiresAt: Number(value.expiresAt) }
       : null
@@ -110,34 +149,55 @@ function createCalendarService(options) {
     if (changedUser) {
       // Signed out, or someone else signed in: nothing of the last account's calendar stays.
       events = []
+      fetchedAt = 0
       failures = 0
+      lastProblem = ''
       starting = null
       closeReminders()
-      pushList()
       clearTimeout(fetchTimer)
       fetchTimer = null
     }
-    sync(changedUser ? 'sign-in' : '')
+    sync(changedUser)
   }
 
   // A token that will last for the next request, asking the page to renew it when needed.
   async function freshToken() {
-    if (auth && auth.expiresAt - now() > TOKEN_MARGIN_MS) return auth.accessToken
     if (!auth) return null
-    await new Promise((resolve) => {
+    if (auth.expiresAt - now() > TOKEN_MARGIN_MS) return auth.accessToken
+    await askForToken()
+    return auth && auth.expiresAt > now() ? auth.accessToken : null
+  }
+
+  function askForToken() {
+    return new Promise((resolve) => {
       tokenWaiters.push(resolve)
       const timer = setTimeout(resolve, TOKEN_WAIT_MS)
       if (timer.unref) timer.unref()
       send('calendar:need-token')
     })
-    return auth && auth.expiresAt > now() ? auth.accessToken : null
   }
 
   // ---------------------------------------------------------------- the events
-  function schedule(ms) {
+  function scheduleFetch(ms) {
     clearTimeout(fetchTimer)
-    fetchTimer = setTimeout(() => { fetchTimer = null; void refresh() }, ms)
+    fetchTimer = null
+    if (!active()) return
+    fetchTimer = setTimeout(() => { fetchTimer = null; void refresh() }, Math.max(0, ms))
     if (fetchTimer.unref) fetchTimer.unref()
+  }
+
+  async function ask(token, cfg) {
+    const base = String((cfg && cfg.supabaseUrl) || '').replace(/\/+$/, '')
+    if (!token || !/^https:\/\//i.test(base) || !cfg.supabaseAnonKey) return { status: 0 }
+    const res = await fetchImpl(`${base}/rest/v1/rpc/forgenotes_upcoming_events`, {
+      method: 'POST',
+      headers: { apikey: cfg.supabaseAnonKey, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_window: WINDOW }),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    })
+    let body = null
+    try { body = await res.json() } catch { body = null }
+    return { status: res.status, body }
   }
 
   function refresh() {
@@ -145,69 +205,71 @@ function createCalendarService(options) {
     if (inFlight) return inFlight
     clearTimeout(fetchTimer)
     fetchTimer = null
-    lastRefreshAt = now()
     const user = auth.userId
     inFlight = (async () => {
+      let problem = ''
       try {
-        const token = await freshToken()
-        if (!token) throw new Error('no current sign-in')
         const cfg = await loadConfig()
-        const base = String((cfg && cfg.supabaseUrl) || '').replace(/\/+$/, '')
-        if (!/^https:\/\//i.test(base) || !cfg.supabaseAnonKey) throw new Error('not configured')
-        const res = await fetchImpl(`${base}/rest/v1/rpc/forgenotes_upcoming_events`, {
-          method: 'POST',
-          headers: { apikey: cfg.supabaseAnonKey, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ p_window: WINDOW }),
-          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        })
-        if (res.status === 401) send('calendar:need-token') // renewed for the next try
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const data = await res.json()
-        if (!auth || auth.userId !== user || !active()) return // signed out or switched off meanwhile
-        events = cal.normalizeEvents(data)
-        if (failures) log(`upcoming meetings loaded again after ${failures} failed tries`)
-        failures = 0
-        schedule(cal.nextFetchDelay(0, { haveEvents: events.length > 0 }))
-        tick()
+        let answer = await ask(await freshToken(), cfg)
+        // Refused: the token may have just expired. Ask the page for a new one, once.
+        if (answer.status === 401 && auth && auth.userId === user) {
+          await askForToken()
+          answer = auth && auth.userId === user ? await ask(auth.accessToken, cfg) : { status: 0 }
+        }
+        if (!active() || auth.userId !== user) return // signed out or switched off meanwhile
+        if (answer.status >= 200 && answer.status < 300) {
+          events = schedule.normalizeEvents(answer.body)
+          fetchedAt = now()
+          if (lastProblem) log('upcoming meetings load again')
+          failures = 0
+          lastProblem = ''
+          scheduleFetch(FETCH_EVERY_MS)
+          tick()
+          return
+        }
+        problem = answer.status ? `HTTP ${answer.status}` : 'not signed in or not configured'
       } catch (e) {
-        if (!active() || !auth || auth.userId !== user) return
-        failures += 1
-        // Once per run of failures, never the token or the answer's body.
-        if (failures === 1) log(`upcoming meetings not loaded (${String((e && e.message) || e).slice(0, 120)}); trying again later`)
-        schedule(cal.nextFetchDelay(failures))
+        problem = `offline (${String((e && e.message) || e).slice(0, 60)})`
       }
+      if (!active() || !auth || auth.userId !== user) return
+      failures += 1
+      // Once per kind of problem, never the token or the answer's body.
+      if (problem !== lastProblem) log(`upcoming meetings could not be loaded: ${problem}; trying again later`)
+      lastProblem = problem
+      scheduleFetch(BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1])
+      tick() // what was loaded before still counts
     })().finally(() => { inFlight = null })
     return inFlight
   }
 
-  // Ask again now, unless it was asked very recently (window focus).
-  function refreshSoon(minGapMs = 0) {
+  // The window came forward or the computer woke: catch up, and ask again if the list is old.
+  function poke() {
     if (!active()) return
-    if (minGapMs && now() - lastRefreshAt < minGapMs && now() >= lastRefreshAt) return
-    void refresh()
+    if (now() - fetchedAt > FETCH_SOON_MS || now() < fetchedAt) void refresh()
+    tick()
   }
 
   // Timers run only while there is a sign-in and reminders are on.
-  function sync(reason) {
+  function sync(fetchNow) {
     if (active()) {
-      if (!tickTimer) {
-        tickTimer = setInterval(tick, TICK_MS)
-        if (tickTimer.unref) tickTimer.unref()
-      }
-      if (reason || (!fetchTimer && !inFlight)) void refresh()
+      if (fetchNow || (!fetchTimer && !inFlight)) void refresh()
+      tick()
       return
     }
-    clearInterval(tickTimer)
+    clearTimeout(tickTimer)
     tickTimer = null
     clearTimeout(fetchTimer)
     fetchTimer = null
     events = []
+    fetchedAt = 0
     closeReminders()
     pushList()
   }
 
-  // ---------------------------------------------------------------- every tick
+  // ---------------------------------------------------------------- deciding
   function tick() {
+    clearTimeout(tickTimer)
+    tickTimer = null
     const t = now()
     noteRecording(recording())
     if (starting && (t - starting.at > START_ANSWER_MS || t < starting.at)) starting = null
@@ -217,12 +279,18 @@ function createCalendarService(options) {
       const event = findEvent(key)
       if (!event || t >= event.endsAt) closeReminder(key)
     }
-    const decision = cal.decide({ now: t, events, signedIn: active(), recording: recording() || Boolean(starting), settings, handled })
-    if (!decision.action) return decision
-    markHandled(decision.covered)
-    if (decision.action === 'remind') remind(decision.event, decision.key)
-    else startRecording(decision.event, decision.key, 'auto')
-    return decision
+    if (!active()) return null
+    const answer = schedule.decide({ events, now: t, settings, signedIn: active(), recording: recording() || Boolean(starting), handled })
+    markHandled(answer.handle)
+    if (answer.action) {
+      if (answer.action.type === 'remind') remind(answer.action.event)
+      // Checked again here: never for a declined meeting, never signed out.
+      else if (answer.action.type === 'start' && auth && schedule.mayStartByItself(answer.action.event)) startRecording(answer.action.event, 'auto')
+    }
+    const wait = answer.nextAt === null ? TICK_MAX_MS : Math.min(TICK_MAX_MS, Math.max(250, answer.nextAt - t))
+    tickTimer = setTimeout(tick, wait)
+    if (tickTimer.unref) tickTimer.unref()
+    return answer
   }
 
   function noteRecording(value) {
@@ -230,26 +298,17 @@ function createCalendarService(options) {
     recordingNow = value
   }
 
-  // ---------------------------------------------------------------- the window's list
-  function formatTime(ms) {
-    const d = new Date(ms)
-    const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-    return d.toDateString() === new Date(now()).toDateString() ? time : `Tomorrow, ${time}`
-  }
+  // ---------------------------------------------------------------- the next meetings
+  const upcoming = () => (active() ? schedule.upcoming(events, now()) : [])
 
   function pushList() {
     const t = now()
-    const list = active()
-      ? cal.upcoming(events, t).map((e) => ({
-        key: cal.occurrenceKey(e),
-        title: e.title || 'Untitled meeting',
-        when: cal.whenLabel(e, t, formatTime),
-      }))
-      : []
+    const list = upcoming().map((item) => ({ key: item.key, title: item.title, when: whenLabel(item, t) }))
     const text = JSON.stringify(list)
     if (text === lastList) return
     lastList = text
     send('calendar:upcoming', list)
+    try { if (options.changed) options.changed() } catch { /* the popover catches up next time */ }
   }
 
   // ---------------------------------------------------------------- notifications
@@ -277,17 +336,20 @@ function createCalendarService(options) {
     }
   }
 
-  function remind(event, key) {
+  function remind(event) {
+    if (recording()) return
+    const key = event.key
     closeReminder(key)
-    const note = notify(cal.reminderText(event), {
-      actions: [cal.reminderText(event).action],
-      onAction: () => recordFromPrompt(key),
+    const text = reminderText(event, now())
+    const note = notify(text, {
+      actions: [text.action],
+      onAction: () => recordFromReminder(key),
       onClick: () => openFor(key),
     })
     if (!note) return
     reminders.set(key, note)
     note.on('close', () => { if (reminders.get(key) === note) reminders.delete(key) })
-    log(`reminded about a meeting starting ${new Date(event.startsAt).toISOString()}`)
+    log('reminder shown for a meeting')
   }
 
   function closeReminder(key) {
@@ -309,15 +371,25 @@ function createCalendarService(options) {
   }
 
   // ---------------------------------------------------------------- recording
-  // Record, from a reminder or the window's list. A meeting that is over, a recording that
-  // already runs or a signed-out app only brings the window forward.
-  function recordFromPrompt(key) {
+  // Only while signed in, nothing is recording and the meeting is not over.
+  function canRecord(event) {
+    return active() && !recording() && !starting && schedule.isMeeting(event) && now() < event.endsAt
+  }
+
+  // Record on a reminder. A meeting that is over, a recording that already runs or a
+  // signed-out app only brings the window forward.
+  function recordFromReminder(key) {
     const event = findEvent(key)
-    if (!event || !cal.canRecordNow({ event, now: now(), signedIn: active(), recording: recording() || Boolean(starting) })) {
-      showMain()
-      return false
-    }
-    return startRecording(event, key, 'prompt')
+    if (!event || !canRecord(event)) { showMain(); return false }
+    return startRecording(event, 'reminder')
+  }
+
+  // Record beside a meeting in the tray popover or the window's list: the window stays
+  // where it is (as on macOS), the recording shows in the floating bar.
+  function recordFromList(key) {
+    const event = findEvent(key)
+    if (!event || !canRecord(event)) return false
+    return startRecording(event, 'list')
   }
 
   // The reminder itself (not its button): the window, with the meeting's title ready.
@@ -325,17 +397,17 @@ function createCalendarService(options) {
     closeReminder(key)
     showMain()
     const event = findEvent(key)
-    if (event && !recording()) send('shell:command', { type: 'calendar-open', title: event.title, source: event.source })
+    if (event && !recording()) send('shell:command', { type: 'calendar-open', title: schedule.titleOf(event), source: schedule.sourceFor(event.host) })
   }
 
-  function startRecording(event, key, origin) {
+  function startRecording(event, origin) {
     if (!window() || !auth) return false
-    markHandled([key])
-    closeReminder(key)
-    starting = { key, event, origin, at: now() }
-    if (origin !== 'auto') showMain()
-    send('shell:command', { type: 'calendar-record', key, title: event.title, source: event.source })
-    log(`${origin === 'auto' ? 'starting a recording by itself' : 'starting a recording from a reminder'} for a meeting starting ${new Date(event.startsAt).toISOString()}`)
+    markHandled([event.key])
+    closeReminder(event.key)
+    starting = { key: event.key, event, origin, at: now() }
+    if (origin === 'reminder') showMain()
+    send('shell:command', { type: 'calendar-record', key: event.key, title: schedule.titleOf(event), source: schedule.sourceFor(event.host) })
+    log(origin === 'auto' ? 'starting a recording for a meeting that began' : `starting a recording from the ${origin}`)
     return true
   }
 
@@ -347,7 +419,7 @@ function createCalendarService(options) {
     if (result.ok === true) {
       if (origin !== 'auto') return
       closeAuto()
-      const text = cal.startedText(event)
+      const text = startedText(event)
       const entry = { note: null }
       entry.note = notify(text, {
         actions: [text.action],
@@ -360,7 +432,7 @@ function createCalendarService(options) {
       return
     }
     log(`the recording did not start (${String(result.reason || 'unknown').slice(0, 60)})`)
-    if (origin === 'auto' && result.reason === 'failed') notify(cal.startFailedText(event), { onClick: () => showMain() })
+    if (origin === 'auto' && result.reason !== 'busy' && !recording()) notify(startFailedText(event), { onClick: () => showMain() })
   }
 
   // ---------------------------------------------------------------- IPC
@@ -374,13 +446,15 @@ function createCalendarService(options) {
   })
   ipcMain.on('calendar:record', (event, key) => {
     if (!isRecorderFrame(event.senderFrame) || typeof key !== 'string') return
-    recordFromPrompt(key)
+    recordFromList(key)
   })
   // The recorder's state, as the shell hears it: a recording that ends takes its
-  // "Recording started" notification with it.
+  // "Recording started" notification with it, and a reminder held back by it comes now.
   ipcMain.on('shell:state', (event, next) => {
     if (!isRecorderFrame(event.senderFrame) || !next || typeof next !== 'object') return
+    const was = recordingNow
     noteRecording(Boolean(next.recording))
+    if (was && !recordingNow && active()) setTimeout(tick, 0)
   })
   // request: nothing (read), or { remind, autoStart }.
   handle('calendar:settings', (_event, request) => {
@@ -389,29 +463,30 @@ function createCalendarService(options) {
       if (typeof request.remind === 'boolean') next.remind = request.remind
       if (typeof request.autoStart === 'boolean') next.autoStart = request.autoStart
       const before = settings
-      settings = cal.normalizeSettings(next)
+      settings = schedule.normalizeSettings(next)
       writeJson(settingsFile, settings)
-      if (before.remind !== settings.remind) sync(settings.remind ? 'turned on' : '')
-      else pushList()
+      if (before.remind !== settings.remind) sync(settings.remind)
+      else tick()
     }
     return { ...settings }
   })
 
   return {
-    // The window gained focus: worth asking again (at most once a minute).
-    focused: () => refreshSoon(FOCUS_REFRESH_MS),
-    // The computer woke up: the events may be stale and a meeting may be starting.
-    resumed: () => { refreshSoon(); tick() },
+    // The window gained focus, or the computer woke up.
+    poke,
+    // shell.js: the popover's list, and its Record button.
+    upcoming,
+    recordFromList,
     stop: () => {
       stopped = true
-      sync('')
+      sync(false)
       closeAuto()
     },
     // For tests.
     tick,
     refresh,
-    state: () => ({ settings: { ...settings }, events: events.slice(), handled: new Map(handled), auth: Boolean(auth), failures, starting, reminders: reminders.size, auto: Boolean(autoRecording) }),
+    state: () => ({ settings: { ...settings }, events: events.slice(), handled: { ...handled }, auth: Boolean(auth), failures, starting, reminders: reminders.size, auto: Boolean(autoRecording) }),
   }
 }
 
-module.exports = { createCalendarService, TICK_MS }
+module.exports = { createCalendarService, reminderText, startedText, startFailedText, whenLabel, FETCH_EVERY_MS, BACKOFF_MS, TICK_MAX_MS }

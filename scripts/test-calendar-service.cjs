@@ -9,7 +9,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { EventEmitter } = require('node:events')
-const { createCalendarService } = require('../calendar-service.js')
+const { createCalendarService, reminderText, startedText, startFailedText } = require('../calendar-service.js')
 
 const MIN = 60 * 1000
 const T0 = Date.parse('2026-12-01T15:00:00Z')
@@ -191,7 +191,7 @@ test('auto-start: recording at the start without a click, a notification with St
   assert.equal(h.shown.length, 1)
   const started = h.shown[0]
   assert.equal(started.options.title, 'Recording started')
-  assert.match(started.options.body, /Weekly sync on this computer/)
+  assert.equal(started.options.body, 'Weekly sync began, so ForgeNotes started recording on this computer.')
   assert.deepEqual(started.options.actions, [{ type: 'button', text: 'Stop' }])
   started.emit('action', { actionIndex: 0 })
   assert.deepEqual(h.commands().pop(), { type: 'stop' })
@@ -269,11 +269,11 @@ test('errors are logged once per run of failures and back off', async (t) => {
   await h.service.refresh()
   await h.service.refresh()
   assert.equal(h.service.state().failures, 3)
-  assert.equal(h.logs.filter((line) => /not loaded/.test(line)).length, 1)
+  assert.equal(h.logs.filter((line) => /could not be loaded/.test(line)).length, 1)
   h.reply.status = 200
   await h.service.refresh()
   assert.equal(h.service.state().failures, 0)
-  assert.equal(h.logs.filter((line) => /loaded again/.test(line)).length, 1)
+  assert.equal(h.logs.filter((line) => /load again/.test(line)).length, 1)
 })
 
 test('a token about to expire is renewed by the page before the request', async (t) => {
@@ -293,11 +293,52 @@ test('handled meetings are kept on disk, so a restart does not ask again', async
   h.clock.now = T0 - 30 * 1000
   h.service.tick()
   assert.equal(h.shown.length, 1)
-  assert.equal(h.service.state().handled.has(`google:abc123@${T0}`), true)
+  assert.ok(h.service.state().handled[`google:abc123@${T0}`] !== undefined)
   h.service.stop()
 
   const again = harness(t, { dir: h.dir, start: T0 - 20 * 1000 })
   await again.signIn()
   again.service.tick()
   assert.equal(again.shown.length, 0)
+})
+
+test('the tray popover lists the next meetings, and its Record starts one without pulling the window forward', async (t) => {
+  const h = harness(t)
+  await h.signIn()
+  const list = h.service.upcoming()
+  assert.deepEqual(list, [{ key: `google:abc123@${T0}`, title: 'Weekly sync', at: new Date(T0).toISOString(), now: false }])
+  assert.equal(h.service.recordFromList(list[0].key), true)
+  assert.equal(h.mainShown(), 0)
+  assert.deepEqual(h.commands().pop(), { type: 'calendar-record', key: list[0].key, title: 'Weekly sync', source: 'zoom' })
+  h.fromPage('calendar:result', { key: list[0].key, ok: true })
+  h.setRecording(true)
+  // Asked once: no reminder for it afterwards.
+  h.setRecording(false)
+  h.clock.now = T0 - 30 * 1000
+  h.service.tick()
+  assert.equal(h.shown.length, 0)
+  // Signed out, the popover has nothing.
+  h.fromPage('calendar:auth', null)
+  assert.deepEqual(h.service.upcoming(), [])
+})
+
+test('a meeting already recorded on another device is not offered', async (t) => {
+  const h = harness(t, { rows: [row({ recorded_session_id: 'b6d1c9a2-0000-4000-8000-000000000009' })] })
+  await h.signIn()
+  h.clock.now = T0 - 30 * 1000
+  h.service.tick()
+  assert.equal(h.shown.length, 0)
+  assert.deepEqual(h.service.upcoming(), [])
+})
+
+test('the words: plain, never that ForgeNotes joins anything, no em dashes', () => {
+  const event = { title: 'Weekly sync', startsAt: T0 }
+  assert.equal(reminderText(event, T0 - 30 * 1000).title, 'Weekly sync is starting. Record?')
+  assert.equal(reminderText(event, T0 + 30 * 1000).title, 'Weekly sync has started. Record?')
+  assert.equal(reminderText({ title: '', startsAt: T0 }, T0 - 1).title, 'Your meeting is starting. Record?')
+  for (const text of [reminderText(event, T0), startedText(event), startFailedText(event)]) {
+    const all = Object.values(text).join(' ')
+    assert.doesNotMatch(all, /join/i)
+    assert.doesNotMatch(all, /\u2014/)
+  }
 })

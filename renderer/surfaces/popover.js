@@ -15,6 +15,14 @@
     if (date.toDateString() === new Date().toDateString()) return 'Today'
     return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
   }
+  // A meeting's start: the time today, else the weekday and the time.
+  function startLabel(iso) {
+    const date = new Date(iso)
+    if (!iso || Number.isNaN(date.getTime())) return ''
+    const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    if (date.toDateString() === new Date().toDateString()) return time
+    return `${date.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`
+  }
   let state = null
 
   function render(next) {
@@ -60,6 +68,25 @@
         recent.appendChild(row)
       }
       show('recent-block', (state.recent || []).length > 0)
+      // The next meetings: Record starts one in the Online call setup, with its title.
+      const meetings = el('meetings')
+      meetings.replaceChildren()
+      const upcoming = state.signedIn ? state.meetings || [] : []
+      for (const item of upcoming) {
+        const row = document.createElement('div')
+        row.className = 'meeting'
+        const name = document.createElement('span'); name.className = 'n one'; name.textContent = item.title
+        const when = document.createElement('span'); when.className = 'm'; when.textContent = item.now ? 'Now' : startLabel(item.at)
+        const go = document.createElement('button')
+        go.type = 'button'
+        go.className = 'b small'
+        go.textContent = 'Record'
+        go.setAttribute('aria-label', `Record ${item.title}`)
+        go.onclick = () => api.command({ type: 'meeting', key: item.key })
+        row.append(name, when, go)
+        meetings.appendChild(row)
+      }
+      show('meetings-block', upcoming.length > 0)
     }
     el('note-key').textContent = (state.notes && state.notes.key) || ''
     // The latest notes: each opens on the web, where notes are read and edited.
