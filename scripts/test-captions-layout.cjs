@@ -15,6 +15,8 @@
 //   - the recording needs scrolling at the default size.
 // In the floating bar, the Captions button appearing, opening the captions under the bar, new
 // text and the button going must not move Mute, Pause or Stop.
+// It also prints (and does not judge: the shared styles own it) how much of the newest caption
+// line and of the Latest button can be seen at each size, without scrolling the window.
 // FORGENOTES_LAYOUT_SHOTS=<folder> keeps a picture of the panel full of text and failing.
 // No model and no network: the panel is fed the events transcriber.js sends ('fn-live').
 const { app, BrowserWindow } = require('electron')
@@ -55,6 +57,8 @@ process.on('exit', () => {
   try { fs.rmSync(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* left for the system */ }
 })
 
+// The shortcuts belong to the ForgeNotes installed on this computer: this test takes none.
+require('electron').globalShortcut.register = () => false
 require('../main.js')
 
 // Runs in the page. What is wrong with what is on screen now (the checks of test-layout.cjs
@@ -175,6 +179,39 @@ app.whenReady().then(async () => {
       }
       console.log(`  ${failures.length ? '..' : 'ok'}  ${muted ? 'muted, ' : ''}every captions state at ${width}x${height}`)
     }
+  }
+  // How much of the newest line, and of Latest, is in sight (the view scrolled to its top, as
+  // the page leaves it).
+  for (const [width, height] of SIZES) {
+    main.setContentSize(width, height)
+    await until(`the page to be ${width} wide`, () => js(`window.innerWidth === ${width} && window.innerHeight === ${height}`))
+    await live({ type: 'state', state: 'listening' })
+    await live({ type: 'text', text: SENTENCE.repeat(40) })
+    await sleep(300)
+    const seen = await js(`(() => {
+      const view = [...document.querySelectorAll('.view')].find((v) => v.getClientRects().length)
+      view.scrollTop = 0
+      const sc = document.getElementById('live-scroll')
+      const range = document.createRange(); range.selectNodeContents(document.getElementById('live-text'))
+      const lines = [...range.getClientRects()].filter((r) => r.width > 0)
+      const last = lines[lines.length - 1]
+      const vb = view.getBoundingClientRect(); const sb = sc.getBoundingClientRect()
+      const bottom = Math.min(vb.bottom, sb.bottom, innerHeight)
+      const r = (n) => Math.round(n)
+      const line = { top: r(last.top), bottom: r(last.bottom), visibleTo: r(bottom), shown: r(Math.max(0, Math.min(last.bottom, bottom) - Math.max(last.top, vb.top, sb.top))), height: r(last.height) }
+      sc.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true })); sc.scrollTop = 0
+      return { line, viewScrolls: view.scrollHeight - view.clientHeight }
+    })()`)
+    await sleep(300)
+    const latest = await js(`(() => {
+      const view = [...document.querySelectorAll('.view')].find((v) => v.getClientRects().length)
+      const b = document.getElementById('live-latest'); const lb = b.getBoundingClientRect(); const vb = view.getBoundingClientRect()
+      const r = (n) => Math.round(n)
+      const shown = b.getClientRects().length ? r(Math.max(0, Math.min(lb.bottom, vb.bottom, innerHeight) - Math.max(lb.top, vb.top))) : 0
+      return { top: r(lb.top), bottom: r(lb.bottom), height: r(lb.height), shown, viewBottom: r(vb.bottom) }
+    })()`)
+    await js(`document.getElementById('live-latest').click(); true`)
+    console.log(`  ..  at ${width}x${height}: newest line ${seen.line.top}-${seen.line.bottom}px, ${seen.line.shown} of ${seen.line.height}px in sight (sight ends at ${seen.line.visibleTo}px); Latest ${latest.top}-${latest.bottom}px, ${latest.shown} of ${latest.height}px in sight (view ends at ${latest.viewBottom}px); the recording view ${seen.viewScrolls > 0 ? `needs ${seen.viewScrolls}px of scrolling` : 'fits'}`)
   }
   main.setContentSize(...DEFAULT_SIZE)
   assert.deepEqual(failures, [], `captions layout problems:\n  ${failures.join('\n  ')}`)

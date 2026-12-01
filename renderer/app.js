@@ -2139,6 +2139,8 @@ function setLiveCaptions(on) {
   if (!window.fnLive) { $('live-captions').checked = true; return }
   window.fnLive.setEnabled(on)
   const current = rec
+  // Turned off during a recording: the panel goes, and a line says where to turn them back on.
+  $('live-off-note').classList.toggle('hidden', on || !current || current.stopping)
   if (on && current && !current.stopping && !current.paused) { liveClear(); window.fnLive.start({ micStream: current.micStream, systemStream: current.systemStream }) }
 }
 
@@ -2146,6 +2148,21 @@ function setLiveCaptions(on) {
 function liveClear() {
   $('live-text').textContent = ''
   liveSetState('')
+  $('live-off-note').classList.add('hidden')
+}
+
+// What the engine last said it is doing ('listening', 'paused', ...).
+let liveState = 'idle'
+
+// Muted with no call audio, there is nothing to caption, and the state line says so.
+function liveMutedWords() {
+  const current = rec
+  if (!current || !current.mute || typeof current.mute.muted !== 'function' || !current.mute.muted()) return ''
+  const call = current.systemStream && current.systemStream.getAudioTracks().some((t) => t.readyState === 'live')
+  return call ? '' : 'muted, nothing to caption'
+}
+function liveShowListening() {
+  if (liveState === 'listening') liveSetState(liveMutedWords() || 'listening')
 }
 
 window.addEventListener('fn-live', (event) => {
@@ -2168,10 +2185,11 @@ window.addEventListener('fn-live', (event) => {
     return
   }
   if (d.type === 'state') {
-    if (d.state === 'idle') { panel.classList.add('hidden'); return }
+    liveState = d.state
+    if (d.state === 'idle') { panel.classList.add('hidden'); $('live-off-note').classList.add('hidden'); return }
     panel.classList.remove('hidden')
     if (d.state === 'loading') liveSetState('loading model…')
-    else if (d.state === 'listening') { liveSetState('listening'); liveFollow(true) }
+    else if (d.state === 'listening') { liveShowListening(); liveFollow(true) }
     else if (d.state === 'paused') liveSetState('paused')
     else if (d.state === 'unsupported') { liveSetState('unavailable on this machine'); $('live-text').textContent = 'Live captions need WebGPU, which this machine does not offer. Recording is unaffected.' }
     else if (d.state === 'failed') { liveSetState('stopped'); if (d.message) $('live-text').textContent = d.message }
@@ -2203,6 +2221,13 @@ window.addEventListener('fn-live', (event) => {
     stay.observe(scroller)
     stay.observe($('live-text'))
   }
+}
+
+// Mute and call audio change what there is to caption (mic-mute.js, where the app has it).
+{
+  const sync = () => liveShowListening()
+  if ($('mute-btn')) new MutationObserver(sync).observe($('mute-btn'), { attributes: true, attributeFilter: ['aria-pressed'] })
+  if ($('cap-system')) new MutationObserver(sync).observe($('cap-system'), { childList: true, characterData: true, subtree: true })
 }
 
 $('live-latest').addEventListener('click', () => {

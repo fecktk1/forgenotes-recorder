@@ -27,6 +27,11 @@ app.commandLine.appendSwitch('mute-audio')
 app.commandLine.appendSwitch('use-fake-device-for-media-stream')
 app.commandLine.appendSwitch('use-fake-ui-for-media-stream')
 setTimeout(() => { console.error('Live captions scrolling test timed out'); app.exit(1) }, 120000)
+// Out of sight and never focused: measured as it lays out, not as it is shown.
+app.on('browser-window-created', (_event, window) => {
+  window.hide()
+  window.webContents.setBackgroundThrottling(false)
+})
 
 async function firstWindow() {
   for (let i = 0; i < 100; i++) {
@@ -37,6 +42,8 @@ async function firstWindow() {
   throw new Error('main.js did not open a window')
 }
 
+// The shortcuts belong to the ForgeNotes installed on this computer: this test takes none.
+require('electron').globalShortcut.register = () => false
 require('../main.js')
 
 app.whenReady().then(async () => {
