@@ -337,6 +337,23 @@
   if (window.desktop && window.desktop.muteShortcut) {
     Promise.resolve().then(() => window.desktop.muteShortcut()).then(drawMuteKey).catch(() => {})
   }
+  // Mute keeps one width whatever it says (measured once, with each of its words, as soon as
+  // it is first shown), so pressing it never moves it from under the pointer.
+  function steadyMute() {
+    if (muteBtn.dataset.steady || !muteBtn.getClientRects().length) return
+    const said = muteBtn.textContent
+    const pressed = muteBtn.getAttribute('aria-pressed')
+    let widest = 0
+    for (const [label, on] of [['Mute microphone', 'false'], ['Unmute microphone', 'true']]) {
+      muteBtn.textContent = label
+      muteBtn.setAttribute('aria-pressed', on)
+      widest = Math.max(widest, muteBtn.getBoundingClientRect().width)
+    }
+    muteBtn.textContent = said
+    muteBtn.setAttribute('aria-pressed', pressed)
+    if (widest > 0) { muteBtn.style.minWidth = `${Math.ceil(widest)}px`; muteBtn.dataset.steady = '1' }
+  }
+  if (window.ResizeObserver) new ResizeObserver(steadyMute).observe(muteBtn)
 
   // ---------------------------------------------------------------- the other surfaces
   // One snapshot of the recorder, sent to main whenever it changes (at most every 120 ms).

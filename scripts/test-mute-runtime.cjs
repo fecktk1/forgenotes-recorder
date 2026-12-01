@@ -282,6 +282,37 @@ app.whenReady().then(async () => {
   assert.equal(await run(`document.getElementById('mute-btn').getAttribute('aria-pressed')`), 'true')
   step(`"Start with my microphone muted" starts the recording muted from its first sample (${viaCalendar ? 'started by the calendar' : 'started with Start'})`)
 
+  // ---- no call audio: muted, nothing is recorded, and no warning says the microphone is
+  // (Windows: the call-audio capture is refused; the macOS app here has none on this setup).
+  const MIC_CLAIM = /only your microphone|microphone only|mic only|microphone is still being recorded|as your microphone/i
+  await run(`navigator.mediaDevices.getDisplayMedia = async () => { throw new DOMException('refused for this test', 'NotAllowedError') }; true`)
+  await run(`document.getElementById('start-btn').click(); true`)
+  await until('the recording with no call audio', () => run(`Boolean(rec && rec.mic) && document.body.classList.contains('is-recording')`))
+  await sleep(1500)
+  assert.equal(await run('callAudioLive(rec)'), false, 'no call audio is being recorded')
+  assert.equal(await run('rec.mute.muted()'), true, 'it starts muted (the setting is still on)')
+  assert.equal(await text('mute-state'), 'Microphone muted. Nothing is being recorded.')
+  const mutedWords = await run('document.body.innerText')
+  assert.doesNotMatch(mutedWords, MIC_CLAIM, 'while muted with no call audio, nothing on the window says the microphone is recorded')
+  const shellState = global.__forgenotesShell ? global.__forgenotesShell.state() : {}
+  for (const said of [shellState.callAudio && shellState.callAudio.text, shellState.status && shellState.status.text, shellState.mute && shellState.mute.text]) {
+    if (said) assert.doesNotMatch(said, MIC_CLAIM, `the surfaces are told: ${said}`)
+  }
+  await run(`document.getElementById('mute-btn').click(); true`)
+  await until('unmuted with no call audio', () => run('!rec.mute.muted()'))
+  assert.match(await run('document.body.innerText'), MIC_CLAIM, 'unmuted, the warning says again that only the microphone is recorded')
+  await run(`document.getElementById('stop-btn').click(); true`)
+  await until('the recording with no call audio to stop', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
+  step('muted with no call audio: every word agrees that nothing is recorded; unmuted, the warning is back')
+
+  // ---- the sentence before Start belongs beside the record controls, never the sign-in screen
+  await run(`document.getElementById('settings-open').click(); document.getElementById('signout-btn').click(); true`)
+  await until('the sign-in screen', () => shown('login-view'))
+  assert.equal(await run(`localStorage.getItem('fn_start_mic_muted')`), 'true', 'the setting is still on')
+  assert.equal(await run(`document.getElementById('mute-state').getClientRects().length`), 0, 'no mute sentence on the sign-in screen')
+  assert.doesNotMatch(await run('document.body.innerText'), /starts muted|Microphone muted/, 'nothing about the microphone on the sign-in screen')
+  step('signed out, the sign-in screen says nothing about the microphone starting muted')
+
   console.log(JSON.stringify({ electron: process.versions.electron, platform: process.platform, callAudio, span, segments: mic.map((s) => ({ seq: s.seq, startOffsetMs: s.startOffsetMs, durationMs: s.durationMs, muted: inside(s) })), ok: true }))
   finish(0)
 }).catch((error) => {

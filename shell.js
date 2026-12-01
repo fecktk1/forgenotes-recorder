@@ -298,7 +298,9 @@ function createShell(options) {
     const wanted = Boolean(state.recording) && !inFront && !quitting
     if (!wanted) { if (alive(bar) && bar.isVisible()) bar.hide(); return }
     if (!alive(bar)) {
-      bar = surfaceWindow('bar.html', { mac: 'hud', win: 'plain' }, { width: 380, height: 44, focusable: !IS_MAC })
+      // Wide enough for the clock, the name and every button at once (Captions, Mute or Unmute,
+      // Pause or Resume, Stop): the name is said whole or not at all (bar.js).
+      bar = surfaceWindow('bar.html', { mac: 'hud', win: 'plain' }, { width: 440, height: 44, focusable: !IS_MAC })
       barPlaced = false
       bar.setAlwaysOnTop(true, 'floating')
       if (IS_MAC) bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })

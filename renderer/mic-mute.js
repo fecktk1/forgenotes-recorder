@@ -179,6 +179,24 @@
     return closeSpans(meta.micMutedSpans, recordingEndMs(meta, files))
   }
 
+  // ---- what is said about call audio while muted ---------------------------------------
+  // Muted with no call audio being recorded, nothing is being recorded: a sentence that says
+  // the microphone is, is not true then. These are the apps' own sentences that say so (the
+  // Windows and macOS warnings about missing call audio); each loses that claim and keeps the
+  // rest, what went wrong and what to do. Anything else is left as it is.
+  const MIC_CLAIM = /only your microphone|microphone only|mic only|microphone is still being recorded|as your microphone/i
+  function withoutMicClaim(text) {
+    return String(text || '')
+      .replace(/,? so only your microphone is being recorded\./g, '.')
+      .replace(/\s*Only your microphone is being recorded so far\.\s*/g, ' ')
+      .replace(/\s*Recording the microphone only\.\s*/g, ' ')
+      .replace(/; your microphone is still being recorded\./g, '.')
+      .replace(/, so it is recorded once, as your microphone\./g, '.')
+      .replace(/, mic only$/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
   // ---- stop on silence ----------------------------------------------------------------
   // While muted, the microphone is left out of the readings: it carries zeros, and the call
   // alone says whether anyone is talking. Null when nothing is left to read.
@@ -233,6 +251,8 @@
     createMuteSpans,
     recordingEndMs,
     finalizeMutedSpans,
+    MIC_CLAIM,
+    withoutMicClaim,
     silenceLevels,
     silenceHold,
     silentStretch,

@@ -46,7 +46,10 @@
       el('mute').textContent = muted ? 'Unmute microphone' : 'Mute microphone'
       el('mute').setAttribute('aria-pressed', String(muted))
       el('mute').title = state.muteKey || ''
-      show('mute-note', muted && Boolean(mute.text))
+      // The sentence keeps its room for the whole of a call recording, said or not, so muting
+      // and unmuting never move Stop or Mute under the pointer.
+      show('mute-note', Boolean(mute.available))
+      el('mute-note').classList.toggle('quiet', !muted)
       el('mute-note').textContent = muted ? mute.text || '' : ''
       el('lv-mic').style.width = `${Math.min(100, (state.levels && state.levels.mic) || 0)}%`
       const system = state.levels && state.levels.system
@@ -71,7 +74,8 @@
       show('mute-ready-block', Boolean(state.signedIn && mute.available))
       el('mute-ready').textContent = muted ? 'Unmute my microphone' : 'Mute my microphone'
       el('mute-ready').setAttribute('aria-pressed', String(muted))
-      show('mute-ready-note', muted && Boolean(mute.text))
+      show('mute-ready-note', Boolean(state.signedIn && mute.available))
+      el('mute-ready-note').classList.toggle('quiet', !muted)
       el('mute-ready-note').textContent = muted ? mute.text || '' : ''
       const recent = el('recent')
       recent.replaceChildren()

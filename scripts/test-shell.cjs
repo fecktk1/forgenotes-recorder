@@ -165,14 +165,34 @@ app.whenReady().then(async () => {
   step('stop from the popover saves the recording; the bar goes and the popover lists it')
 
   // ---- an Online call: mute from the popover, the bar, the menus and the shortcut
+  // Where each control is on the screen: the window's place plus the control's place in it.
+  const screenRect = async (window, id) => {
+    const box = await run(window, `(() => { const b = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return [b.left, b.top, b.width, b.height] })()`)
+    const at = window.getContentBounds()
+    return [at.x + box[0], at.y + box[1], box[2], box[3]].map((n) => Math.round(n))
+  }
+  // Muting or unmuting must never move a control from under the pointer: the controls are
+  // measured before and after, on every surface named, and must not have moved or resized.
+  async function nothingMoves(what, controls, toggle, settled) {
+    const before = []
+    for (const [window, id] of controls) before.push(await screenRect(window, id))
+    await toggle()
+    await until(`${what} to take effect`, settled)
+    await sleep(500) // a resize, and the popover's placement under the icon, have happened by now
+    for (let i = 0; i < controls.length; i++) {
+      const after = await screenRect(...controls[i])
+      const moved = after.some((n, k) => Math.abs(n - before[i][k]) > 1)
+      assert.equal(moved, false, `${what}: #${controls[i][1]} moved from [${before[i]}] to [${after}]`)
+    }
+  }
   await run(popover, `window.surface.command({ type: 'mode', mode: 'online' }); true`)
   await until('the Online call setup', () => shell.state().mode === 'online' && shell.state().mute.available === true)
   await until('the popover to offer Mute before Start', () => shown(popover, 'mute-ready-block'))
-  await run(popover, `document.getElementById('mute-ready').click(); true`)
-  await until('the next recording to start muted', () => shell.state().mute.muted === true)
+  await until('the popover to fit its page', () => fitted(popover))
+  const readyControls = [[popover, 'go'], [popover, 'mute-ready'], [popover, 'settings'], [main, 'start-btn'], [main, 'mute-btn']]
+  await nothingMoves('muting before Start', readyControls, () => run(popover, `document.getElementById('mute-ready').click(); true`), () => shell.state().mute.muted === true)
   await until('the popover to say so', async () => (await text(popover, 'mute-ready')) === 'Unmute my microphone' && /starts muted/.test(await text(popover, 'mute-ready-note')))
-  await run(popover, `document.getElementById('mute-ready').click(); true`)
-  await until('one click to undo it', () => shell.state().mute.muted === false)
+  await nothingMoves('unmuting before Start', readyControls, () => run(popover, `document.getElementById('mute-ready').click(); true`), () => shell.state().mute.muted === false)
   // Another app holds the usual shortcut: the second one is used.
   const { globalShortcut } = require('electron')
   const [usualKey, fallbackKey] = shell.MUTE_KEYS
@@ -189,24 +209,36 @@ app.whenReady().then(async () => {
   await until('the bar for the call', () => shell.windows().bar && shell.windows().bar.isVisible())
   const callBar = shell.windows().bar
   await until('the bar to offer Mute', async () => (await shown(callBar, 'mute')) && (await text(callBar, 'mute')) === 'Mute')
-  await run(callBar, `document.getElementById('mute').click(); true`)
-  await until('muted from the bar', () => shell.state().mute.muted === true)
+  await until('the bar to fit its page', () => fitted(callBar))
+  await until('the popover to fit its page', () => fitted(popover))
+  const callControls = [[callBar, 'stop'], [callBar, 'mute'], [callBar, 'pause'], [popover, 'stop'], [popover, 'mute'], [popover, 'pause'], [main, 'stop-btn'], [main, 'mute-btn']]
+  await nothingMoves('muting from the bar', callControls, () => run(callBar, `document.getElementById('mute').click(); true`), () => shell.state().mute.muted === true)
   const said = shell.state().mute.text
   assert.match(said, /^Microphone muted\. (Call audio is still recording|Nothing is being recorded)\.$/)
   await until('the bar to say so', async () => (await text(callBar, 'mute')) === 'Unmute' && (await text(callBar, 'name')) === 'Microphone muted' && (await text(callBar, 'drawer')) === said)
+  // However narrow the bar, the label beside the clock is whole words or nothing: never "M".
+  const [barWidth, barHeight] = callBar.getSize()
+  for (const width of [300, 250, 200, barWidth]) {
+    callBar.setResizable(true)
+    callBar.setSize(width, barHeight)
+    callBar.setResizable(false)
+    await sleep(1300) // the next second's state redraws the bar
+    const name = await run(callBar, `(() => { const n = document.getElementById('name'); return { text: n.textContent, whole: n.scrollWidth <= n.clientWidth + 1 } })()`)
+    assert.ok(['Microphone muted', 'Muted', ''].includes(name.text), `the bar's label at ${width}px is "${name.text}"`)
+    if (name.text) assert.equal(name.whole, true, `"${name.text}" is shown whole at ${width}px`)
+  }
+  await until('the bar to say Microphone muted again at its own width', async () => (await text(callBar, 'name')) === 'Microphone muted')
   await until('the popover to say so', async () => (await text(popover, 'mute')) === 'Unmute microphone' && (await text(popover, 'mute-note')) === said && (await text(popover, 'lv-mic-label')) === 'Microphone muted')
   assert.equal(await text(main, 'mute-state'), said, 'the window says it in the same words')
   const menuLabels = (menu) => menu.items.flatMap((item) => [item.label, ...(item.submenu ? menuLabels(item.submenu) : [])])
   await until('the tray menu to offer Unmute', () => menuLabels(shell.trayMenu()).includes('Unmute Microphone'))
   await until('the bar to fit its page', () => fitted(callBar))
-  await run(popover, `document.getElementById('mute').click(); true`)
-  await until('unmuted from the popover', () => shell.state().mute.muted === false)
+  await until('the bar to fit its page', () => fitted(callBar))
+  await nothingMoves('unmuting from the popover', callControls, () => run(popover, `document.getElementById('mute').click(); true`), () => shell.state().mute.muted === false)
   await until('the bar to offer Mute again', async () => (await text(callBar, 'mute')) === 'Mute' && (await text(callBar, 'name')) === 'Shell mute meeting')
-  shell.pressMuteKey()
-  await until('muted by the shortcut', () => shell.state().mute.muted === true)
-  shell.pressMuteKey()
-  await until('unmuted by the shortcut', () => shell.state().mute.muted === false)
-  step('an Online call is muted and unmuted from the bar, the popover and the shortcut, and every surface says so')
+  await nothingMoves('muting with the shortcut', callControls, () => shell.pressMuteKey(), () => shell.state().mute.muted === true)
+  await nothingMoves('unmuting with the shortcut', callControls, () => shell.pressMuteKey(), () => shell.state().mute.muted === false)
+  step('an Online call is muted and unmuted from the bar, the popover and the shortcut, every surface says so, and no control moves')
   await run(popover, `window.surface.command({ type: 'stop' }); true`)
   await until('the call recording to stop', () => shell.state().recording === false)
   await until('the shortcut to be let go', () => shell.muteKey() === null)

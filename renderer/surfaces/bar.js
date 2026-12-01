@@ -11,6 +11,36 @@
   const history = [0, 0, 0, 0, 0]
   let showCaptions = false
 
+  // A button keeps one width whatever it says (measured once, with each of its words), so
+  // nothing beside it moves under the pointer when it changes.
+  function steady(button, labels) {
+    if (button.dataset.steady || button.classList.contains('hidden')) return
+    const said = button.textContent
+    const on = button.classList.contains('on')
+    let widest = 0
+    for (const [label, state] of labels) {
+      button.textContent = label
+      button.classList.toggle('on', state)
+      widest = Math.max(widest, button.getBoundingClientRect().width)
+    }
+    button.textContent = said
+    button.classList.toggle('on', on)
+    if (widest > 0) { button.style.minWidth = `${Math.ceil(widest)}px`; button.dataset.steady = '1' }
+  }
+
+  // What the bar says beside the clock: whole words or nothing, never a letter or two. The
+  // first choice that fits is used; a meeting's own title may be cut with an ellipsis while
+  // enough of it shows to be read.
+  function sayName(choices, { title = false } = {}) {
+    const name = el('name')
+    name.textContent = choices[0]
+    if (!document.body.clientWidth) return // not laid out yet: the next state measures it
+    for (const text of [...choices, '']) {
+      name.textContent = text
+      if (!text || name.scrollWidth <= name.clientWidth + 1 || (title && name.clientWidth >= 64)) return
+    }
+  }
+
   function render(state) {
     if (!state) return
     // Mute my microphone: offered for an Online call; while on, it is said in the bar and,
@@ -20,13 +50,14 @@
     el('bar').classList.toggle('paused', Boolean(state.paused))
     el('bar').classList.toggle('muted', muted)
     el('timer').textContent = state.timer
-    el('name').textContent = state.paused ? 'Paused' : muted ? 'Microphone muted' : state.title || ''
     el('mute').classList.toggle('hidden', !mute.available)
     el('mute').classList.toggle('on', muted)
     el('mute').textContent = muted ? 'Unmute' : 'Mute'
     el('mute').setAttribute('aria-pressed', String(muted))
     el('mute').title = `${muted ? 'Unmute' : 'Mute'} microphone${state.muteKey ? ` (${state.muteKey})` : ''}`
     el('pause').textContent = state.paused ? 'Resume' : 'Pause'
+    steady(el('mute'), [['Mute', false], ['Unmute', true]])
+    steady(el('pause'), [['Pause', false], ['Resume', false]])
     const loud = state.paused ? 0 : Math.max((state.levels && state.levels.mic) || 0, (state.levels && state.levels.system) || 0)
     history.push(loud); history.shift()
     bars.forEach((bar, i) => { bar.style.height = `${Math.max(3, Math.min(16, history[i] / 4))}px` })
@@ -55,6 +86,10 @@
       drawer.append(label, captions.text || 'Listening…')
     }
     drawer.classList.toggle('hidden', !drawer.childNodes.length)
+    // Last, once every button beside it is in place.
+    if (state.paused) sayName(['Paused'])
+    else if (muted) sayName(['Microphone muted', 'Muted'])
+    else sayName([state.title || ''], { title: true })
   }
 
   let last = null

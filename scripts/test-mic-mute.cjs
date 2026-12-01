@@ -31,6 +31,55 @@ test('the words said while muted match whether call audio is being recorded', ()
   }
 })
 
+test('muted with no call audio, no warning claims the microphone is being recorded', () => {
+  // The sentences the two apps say about missing call audio, word for word.
+  const said = [
+    ['Call audio: NOT captured, mic only', 'Call audio: NOT captured'],
+    ['Windows returned no call audio. Recording the microphone only. Make sure the call plays through your DEFAULT Windows output device.',
+      'Windows returned no call audio. Make sure the call plays through your DEFAULT Windows output device.'],
+    ['System audio was unavailable (NotAllowedError: refused). Recording the microphone only.', 'System audio was unavailable (NotAllowedError: refused).'],
+    ['Call audio was not available after the computer woke up. Recording the microphone only.', 'Call audio was not available after the computer woke up.'],
+    ['Only your microphone is being recorded so far. macOS has not answered yet.', 'macOS has not answered yet.'],
+    ['macOS is not giving ForgeNotes the call audio, so only your microphone is being recorded. To fix it, stop this recording.', 'macOS is not giving ForgeNotes the call audio. To fix it, stop this recording.'],
+    ['The BlackHole input is not delivering audio, so only your microphone is being recorded. Check that BlackHole 2ch is installed.', 'The BlackHole input is not delivering audio. Check that BlackHole 2ch is installed.'],
+    ['Call audio stopped. ForgeNotes is reconnecting it; your microphone is still being recorded.', 'Call audio stopped. ForgeNotes is reconnecting it.'],
+    ['The microphone and the call-audio source are both “BlackHole 2ch”, so it is recorded once, as your microphone. Pick the microphone you speak into above.',
+      'The microphone and the call-audio source are both “BlackHole 2ch”. Pick the microphone you speak into above.'],
+  ]
+  for (const [before, after] of said) {
+    assert.match(before, M.MIC_CLAIM, `the claim is recognised in: ${before}`)
+    assert.equal(M.withoutMicClaim(before), after)
+    assert.doesNotMatch(M.withoutMicClaim(before), M.MIC_CLAIM)
+  }
+  // Other words are left exactly as they are.
+  for (const other of ['Call audio: capturing', 'Saved on this device. Play or upload it from Recordings.', '']) assert.equal(M.withoutMicClaim(other), other)
+})
+
+test('every sentence in this app that says only the microphone is recorded is covered', () => {
+  // Read the app's own sources: a new warning that makes the claim must be taught to
+  // withoutMicClaim, or listed here as one that can never be shown while muted.
+  const neverWhileMuted = [
+    'Room microphone only', // In person: nothing to mute
+    'None (microphone only)', // a menu choice before Start
+    'This recording has no call audio: only your microphone was recorded.', // after Stop
+  ]
+  const root = path.join(__dirname, '..', 'renderer')
+  const files = ['app.js', 'system-audio.js'].map((name) => path.join(root, name)).filter((file) => require('node:fs').existsSync(file))
+  let checked = 0
+  for (const file of files) {
+    for (const line of require('node:fs').readFileSync(file, 'utf8').split(/\r?\n/)) {
+      if (/^\s*\/\//.test(line)) continue
+      for (const match of line.matchAll(/(['`])((?:\\.|(?!\1).)*)\1/g)) {
+        const literal = match[2].replace(/\$\{[^}]*\}/g, 'X')
+        if (!M.MIC_CLAIM.test(literal) || neverWhileMuted.some((ok) => literal.includes(ok))) continue
+        checked += 1
+        assert.doesNotMatch(M.withoutMicClaim(literal), M.MIC_CLAIM, `${path.basename(file)}: ${literal}`)
+      }
+    }
+  }
+  assert.ok(checked >= 3, `found the app's call-audio warnings (${checked})`)
+})
+
 test('the setting is off unless chosen, and an unreadable store is off', () => {
   const store = new Map()
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) }

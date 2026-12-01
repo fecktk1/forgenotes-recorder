@@ -72,7 +72,11 @@ html.win .b { height: 32px; }
 .note.strong { font-weight: 600; }
 .muted .lv { visibility: hidden; }
 .mute-ready { margin-top: 6px; }
-.mute-ready .dim { padding: 0 6px 4px; font-size: 0.92em; line-height: 1.35; }
+.mute-ready .dim { padding: 0 6px 4px; font-size: 0.92em; line-height: 1.35; min-height: calc(2.7em + 4px); }
+/* The muted sentence keeps two lines of room while a call can be muted, said or not: Stop and
+   Mute never move when it comes and goes. */
+#mute-note { min-height: 2.8em; }
+.quiet { visibility: hidden; }
 .mute-ready button[aria-pressed="true"] { font-weight: 600; }
 
 /* ── Floating bar ──────────────────────────────────────────────────────────── */

@@ -146,6 +146,7 @@ async function signOut() {
   await window.desktop.secureClear()
   hide('recorder-view')
   show('login-view')
+  renderMute()
 }
 
 // ---------------------------------------------------------------- edge fn call
@@ -376,6 +377,7 @@ async function enterRecorder() {
   $('account-email').textContent = auth?.email || 'Recording locally'
   $('signout-btn').textContent = auth ? 'Sign out' : 'Sign in'
   void loadSilenceSetting()
+  renderMute()
   await populateMics()
   runPreflight()
 }
@@ -1072,7 +1074,10 @@ function renderMute() {
   if (btn.getAttribute('aria-pressed') !== String(muted)) btn.setAttribute('aria-pressed', String(muted))
   const label = muted ? 'Unmute microphone' : 'Mute microphone'
   if (btn.textContent !== label) btn.textContent = label
-  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioLive(current)) : FnMicMute.armedSentence($('system').checked)
+  // Before Start the sentence belongs beside the record controls, which are there only once
+  // someone has signed in or chosen to record without an account: never on the sign-in screen.
+  const signedIn = !$('recorder-view').classList.contains('hidden')
+  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioLive(current)) : signedIn ? FnMicMute.armedSentence($('system').checked) : ''
   const state = $('mute-state')
   if (state.textContent !== text) state.textContent = text
   state.classList.toggle('hidden', !text)
@@ -1082,6 +1087,26 @@ function renderMute() {
   if (cap.textContent !== capText) cap.textContent = capText
   cap.classList.toggle('bad', live)
   cap.closest('.meter-row').classList.toggle('muted', live)
+  refreshCallAudioWords()
+}
+
+// Words about call audio, kept as they were said and shown so that, while the microphone is
+// muted and no call audio is being recorded (nothing is), none of them claims the microphone
+// is being recorded (mic-mute.js). Unmuted, they read as they were said.
+const CALL_AUDIO_WORDS = ['status', 'cap-system']
+function mutedWithoutCall() {
+  return Boolean(rec) && Boolean(rec.mute) && rec.mute.muted() && !callAudioLive(rec)
+}
+function sayCallAudio(el, words) {
+  el.dataset.said = words
+  const shown = mutedWithoutCall() ? FnMicMute.withoutMicClaim(words) : words
+  if (el.textContent !== shown) el.textContent = shown
+}
+function refreshCallAudioWords() {
+  for (const id of CALL_AUDIO_WORDS) {
+    const el = $(id)
+    if (el && el.dataset.said !== undefined) sayCallAudio(el, el.dataset.said)
+  }
 }
 
 // ---------------------------------------------------------------- sleep and wake
@@ -1122,7 +1147,7 @@ function resumeAfterSleep(current) {
   if (current.systemStream && !streamLive(current.systemStream)) {
     current.systemStream = null
     const sysEl = $('cap-system')
-    sysEl.textContent = 'Call audio: NOT captured, mic only'
+    sayCallAudio(sysEl, 'Call audio: NOT captured, mic only')
     sysEl.className = 'cap bad'
     setStatus('Call audio was not available after the computer woke up. Recording the microphone only.', 'warn')
   }
@@ -1276,10 +1301,10 @@ async function startRecording() {
   // meeting is actually being captured; flat means mic-only.
   const sysEl = $('cap-system')
   if (profile === 'room_single_mic') {
-    sysEl.textContent = 'Room microphone only'
+    sayCallAudio(sysEl, 'Room microphone only')
     sysEl.className = 'cap ok'
   } else {
-    sysEl.textContent = systemStream ? 'Call audio: capturing' : 'Call audio: NOT captured, mic only'
+    sayCallAudio(sysEl, systemStream ? 'Call audio: capturing' : 'Call audio: NOT captured, mic only')
     sysEl.className = systemStream ? 'cap ok' : 'cap bad'
   }
   rec.meters = setupMeters(micStream, systemStream)
@@ -1960,9 +1985,10 @@ function setStatus(text, kind) {
   if (!text) {
     el.classList.add('hidden')
     el.textContent = ''
+    delete el.dataset.said
     return
   }
-  el.textContent = text
+  sayCallAudio(el, text)
   el.className = `msg ${kind || 'busy'}`
   el.classList.remove('hidden')
 }
