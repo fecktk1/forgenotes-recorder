@@ -1094,9 +1094,13 @@ function renderMute() {
   // Before Start the sentence belongs beside the record controls, which are there only once
   // someone has signed in or chosen to record without an account: never on the sign-in screen.
   const signedIn = !$('recorder-view').classList.contains('hidden')
-  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioState(current)) : signedIn ? FnMicMute.armedSentence(callAudioExpected()) : ''
+  const expected = current ? null : callAudioExpected()
+  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioState(current)) : signedIn ? FnMicMute.armedSentence(expected) : ''
   const state = $('mute-state')
   if (state.textContent !== text) state.textContent = text
+  // The popover keeps one line for this before Start: the same in fewer words.
+  const short = text && !current ? FnMicMute.armedShort(expected) : ''
+  if (state.dataset.short !== short) state.dataset.short = short
   state.classList.toggle('hidden', !text)
   const cap = $('cap-mic')
   const live = Boolean(current) && muted

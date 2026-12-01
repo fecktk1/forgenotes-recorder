@@ -100,6 +100,38 @@ app.whenReady().then(async () => {
   assert.equal(shell.windows().bar, null, 'no bar while nothing is recording')
   step('ready: the recorder reports its state and the popover offers Record')
 
+  // ---- the next meetings in the popover: each title has the row, Record is a button of its own
+  const calendar = global.__forgenotesCalendar
+  if (calendar) {
+    const upcomingWas = calendar.upcoming
+    const soon = (minutes) => new Date(Date.now() + minutes * 60000).toISOString()
+    calendar.upcoming = () => [
+      { key: 'm1', title: 'Standup', at: soon(5), now: false },
+      { key: 'm2', title: 'Customer onboarding call', at: soon(65), now: false },
+      { key: 'm3', title: 'Quarterly partnership planning sync with the resort operations and regional marketing teams', at: soon(125), now: false },
+    ]
+    shell.refresh()
+    await until('the meetings in the popover', async () => (await run(popover, `document.querySelectorAll('#meetings .meeting').length`)) === 3)
+    const rows = await run(popover, `[...document.querySelectorAll('#meetings .meeting')].map((row) => {
+      const n = row.querySelector('.n'); const go = row.querySelector('button')
+      const style = getComputedStyle(go)
+      return { title: n.textContent, width: n.clientWidth, whole: n.scrollWidth <= n.clientWidth + 1, row: row.clientWidth,
+        go: { width: go.getBoundingClientRect().width, border: style.borderTopWidth, radius: style.borderTopLeftRadius, background: style.backgroundColor, text: go.textContent } }
+    })`)
+    const other = await run(popover, `(() => { const b = document.createElement('button'); b.className = 'b small'; b.textContent = 'Record'; document.body.append(b); const s = getComputedStyle(b); const out = { width: b.getBoundingClientRect().width, border: s.borderTopWidth, radius: s.borderTopLeftRadius, background: s.backgroundColor }; b.remove(); return out })()`)
+    for (const row of rows) {
+      assert.ok(row.width >= row.row * 0.4, `"${row.title}" has the row's width (${row.width} of ${row.row} px)`)
+      assert.deepEqual({ width: Math.round(row.go.width), border: row.go.border, radius: row.go.radius, background: row.go.background }, { width: Math.round(other.width), border: other.border, radius: other.radius, background: other.background }, 'Record looks like any other small Record button')
+      assert.equal(row.go.text, 'Record')
+    }
+    assert.equal(rows[0].whole && rows[1].whole, true, 'ordinary titles are shown whole')
+    assert.equal(rows[2].whole, false, 'only a title too long for the row is cut')
+    calendar.upcoming = upcomingWas
+    shell.refresh()
+    await until('the meetings to go', async () => (await run(popover, `document.querySelectorAll('#meetings .meeting').length`)) === 0)
+    step('the popover lists meetings with their titles at the row\'s width and Record as a button')
+  }
+
   // ---- a surface sets the mode and the title, and starts
   await run(popover, `window.surface.command({ type: 'mode', mode: 'room' }); window.surface.command({ type: 'title', title: 'Shell test meeting' }); true`)
   await until('the mode to change', () => shell.state().mode === 'room')
@@ -191,8 +223,20 @@ app.whenReady().then(async () => {
   await until('the popover to fit its page', () => fitted(popover))
   const readyControls = [[popover, 'go'], [popover, 'mute-ready'], [popover, 'settings'], [main, 'start-btn'], [main, 'mute-btn']]
   await nothingMoves('muting before Start', readyControls, () => run(popover, `document.getElementById('mute-ready').click(); true`), () => shell.state().mute.muted === true)
-  await until('the popover to say so', async () => (await text(popover, 'mute-ready')) === 'Unmute my microphone' && /starts muted/.test(await text(popover, 'mute-ready-note')))
+  await until('the popover to say so', async () => (await text(popover, 'mute-ready')) === 'Unmute my microphone' && /^Starts muted./.test(await text(popover, 'mute-ready-note')))
   await nothingMoves('unmuting before Start', readyControls, () => run(popover, `document.getElementById('mute-ready').click(); true`), () => shell.state().mute.muted === false)
+  // The room kept for the line before Start is one line, and the line fits in it whole.
+  const readyNote = () => run(popover, `(() => { const n = document.getElementById('mute-ready-note'); const line = parseFloat(getComputedStyle(n).lineHeight); return { height: n.getBoundingClientRect().height, line, text: n.textContent, whole: n.scrollWidth <= n.clientWidth + 1 } })()`)
+  const unmutedNote = await readyNote()
+  assert.ok(unmutedNote.height < unmutedNote.line * 1.6, `one line of room before Start, not two (${unmutedNote.height} px)`)
+  await run(popover, `document.getElementById('mute-ready').click(); true`)
+  await until('muted before Start', () => shell.state().mute.muted === true)
+  await until('the short line', async () => /^Starts muted\./.test((await readyNote()).text))
+  const mutedNote = await readyNote()
+  assert.equal(mutedNote.whole, true, `"${mutedNote.text}" fits its one line`)
+  assert.equal(Math.round(mutedNote.height), Math.round(unmutedNote.height), 'the same room said or not')
+  await run(popover, `document.getElementById('mute-ready').click(); true`)
+  await until('unmuted before Start', () => shell.state().mute.muted === false)
   // The mute shortcut is chosen in Settings: the usual keys, the other keys, or Off. Nothing
   // switches by itself: with the usual keys held elsewhere, the app does not take the others.
   const { globalShortcut } = require('electron')
@@ -323,6 +367,24 @@ app.whenReady().then(async () => {
     await nothingMoves(`captions closing, at the ${where}`, fixedControls, () => run(callBar, `document.getElementById('captions').click(); true`), async () => !(await captionsOpen()))
     await nothingMoves(`the Captions button going, bar at the ${where}`, fixedControls, () => captionsOn(false), async () => !(await shown(callBar, 'captions')))
   }
+  callBar.setPosition(placed.x, placed.y)
+
+  // The bar grows for the meeting's title (up to its most), on its left: titles of 16, 24 and 30
+  // characters are shown whole, a 60-character one is cut, and Mute, Pause and Stop never move.
+  callBar.setPosition(Math.round(display.x + (display.width - placed.width) / 2), placed.y)
+  await sleep(300)
+  const titles = { 16: 'Weekly product s', 24: 'Weekly product sync call', 30: 'Weekly product sync with sales', 60: 'Weekly product sync with sales, support and the design teams' }
+  for (const [length, title] of Object.entries(titles)) {
+    assert.equal(title.length, Number(length))
+    await nothingMoves(`the title becoming ${length} characters`, fixedControls, () => run(main, `document.getElementById('now-title').textContent = ${JSON.stringify(title)}; window.fnLayout.changed(); true`), async () => (await text(callBar, 'name')) === title)
+    await until(`the bar to settle on the ${length}-character title`, async () => (await text(callBar, 'name')) === title)
+    await sleep(600)
+    const name = await run(callBar, `(() => { const n = document.getElementById('name'); return { whole: n.scrollWidth <= n.clientWidth + 1 } })()`)
+    if (Number(length) <= 30) assert.equal(name.whole, true, `a ${length}-character title is shown whole (bar ${callBar.getSize()[0]} px)`)
+    else assert.equal(callBar.getSize()[0], shell.BAR_WIDTH_MAX, 'a long title takes the bar to its most, and no further')
+  }
+  await run(main, `document.getElementById('now-title').textContent = 'Shell mute meeting'; window.fnLayout.changed(); true`)
+  await until('the title back', async () => (await text(callBar, 'name')) === 'Shell mute meeting')
   callBar.setPosition(placed.x, placed.y)
   // The popover opened over the bar: the bar steps aside (hidden, not moved) and comes back
   // where it was when the popover closes. The two never cover each other.

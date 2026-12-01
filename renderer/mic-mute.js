@@ -79,6 +79,12 @@
       : 'Your microphone starts muted. Nothing is recorded until you unmute.'
   }
 
+  // The same, in one line, for the popover before Start (it keeps one line of room for it).
+  function armedShort(callAudio) {
+    if (callAudio === 'checking') return 'Starts muted.'
+    return callAudio === true ? 'Starts muted. Call audio still records.' : 'Starts muted. Nothing is recorded.'
+  }
+
   function wholeMs(value) {
     if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null
     const n = Number(value)
@@ -279,6 +285,7 @@
     saveStartMuted,
     mutedSentence,
     armedSentence,
+    armedShort,
     cleanSpans,
     closeSpans,
     createMuteSpans,

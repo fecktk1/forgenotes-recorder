@@ -94,9 +94,10 @@
   }
 
   // The width the bar needs: every control beside the name, the Captions button included even
-  // while it is not there (so the bar's width never changes when captions come or go, and Mute,
-  // Pause and Stop never move), and room for a title such as "Untitled meeting" (or "Microphone
-  // muted") whole. shell.js keeps 440 as the least.
+  // while it is not there (so the bar's width never changes when captions come or go), and room
+  // for the meeting's own title whole, and at least for "Untitled meeting" and "Microphone
+  // muted" (so muting never changes it either). shell.js keeps 440 as the least and 640 as the
+  // most, and takes any change on the bar's left, away from Mute, Pause and Stop.
   const TITLE_ROOM = ['Untitled meeting', 'Microphone muted']
   function neededWidth() {
     const bar = el('bar')
@@ -109,7 +110,7 @@
     steady(captions, [['Captions', false], ['Captions', true]])
     name.style.flex = 'none'
     let room = 0
-    for (const words of TITLE_ROOM) {
+    for (const words of [...TITLE_ROOM, (last && last.title) || '']) {
       name.textContent = words
       room = Math.max(room, name.scrollWidth, name.getBoundingClientRect().width)
     }

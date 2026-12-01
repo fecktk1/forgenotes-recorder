@@ -362,6 +362,19 @@
   // ---------------------------------------------------------------- the other surfaces
   // One snapshot of the recorder, sent to main whenever it changes (at most every 120 ms).
   // The popover and the floating bar draw it; neither can touch a recording directly.
+  // A saved recording in a few words, for the popover: when, then how long. The list says the
+  // day in its headings and only the time on a row of today or yesterday; away from the
+  // headings the day has to be in the row: today the time, yesterday "Yesterday", this week the
+  // weekday, earlier the date (the list's own words for those).
+  function rowFacts(li) {
+    const facts = li.querySelector('.m').textContent
+    let head = li.previousElementSibling
+    while (head && !head.classList.contains('group-head')) head = head.previousElementSibling
+    if (!head || head.textContent !== 'Yesterday') return facts
+    const parts = facts.split(' · ')
+    return ['Yesterday', ...parts.slice(1)].join(' · ')
+  }
+
   let lastSent = ''
   let publishTimer = null
   function snapshot() {
@@ -381,19 +394,22 @@
       device: deviceState,
       levels: { mic: Math.round(level('meter-mic')), system: shown(el('meter-system-row')) ? Math.round(level('meter-system')) : null },
       callAudio: recording && cap ? { text: cap.textContent, bad: cap.classList.contains('bad') } : null,
-      captions: captions ? { on: shown(captions), text: (el('live-text').textContent || '').slice(-280) } : null,
+      // The end of the captions, starting at a sentence or a whole word (caption-tail.js).
+      captions: captions ? { on: shown(captions), text: window.FnCaptionTail ? window.FnCaptionTail.captionTail(el('live-text').textContent) : (el('live-text').textContent || '').slice(-280) } : null,
       question: shown(question) ? el('silence-question-text').textContent : '',
       // Mute my microphone: offered (Online call), on, and the sentence that says so.
       mute: {
         available: body.classList.contains('is-signed') && shown(muteBtn),
         muted: shown(muteBtn) && muteBtn.getAttribute('aria-pressed') === 'true',
         text: shown(el('mute-state')) ? el('mute-state').textContent : '',
+        // The same, in one line, for the popover before Start (app.js sets it).
+        short: shown(el('mute-state')) ? el('mute-state').dataset.short || '' : '',
       },
       status: shown(status) ? { text: status.textContent.slice(0, 200), kind: (status.className.match(/\b(error|warn|ok|busy)\b/) || ['busy'])[0] } : null,
       recent: [...el('pending-list').querySelectorAll('li[data-local-id]')].slice(0, 3).map((li) => ({
         id: li.dataset.localId,
         title: li.querySelector('.t').textContent,
-        facts: li.querySelector('.m').textContent,
+        facts: rowFacts(li),
       })),
     }
   }
@@ -437,6 +453,7 @@
 
   // ---------------------------------------------------------------- for app.js
   window.fnLayout = {
+    rowFacts,
     showDetail: (title) => setView('detail', title),
     closeDetail: () => { if (body.dataset.view === 'detail') setView(window.innerWidth < 620 ? 'recordings' : 'record') },
     changed: publish,

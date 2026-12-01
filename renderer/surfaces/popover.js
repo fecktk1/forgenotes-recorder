@@ -76,7 +76,8 @@
       el('mute-ready').setAttribute('aria-pressed', String(muted))
       show('mute-ready-note', Boolean(state.signedIn && mute.available))
       el('mute-ready-note').classList.toggle('quiet', !muted)
-      el('mute-ready-note').textContent = muted ? mute.text || '' : ''
+      // One line before Start: the sentence in fewer words (app.js), kept whole.
+      el('mute-ready-note').textContent = muted ? mute.short || mute.text || '' : ''
       const recent = el('recent')
       recent.replaceChildren()
       for (const item of state.recent || []) {

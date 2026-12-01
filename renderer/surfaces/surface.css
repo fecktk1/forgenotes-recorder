@@ -33,12 +33,17 @@ html.win .seg button { height: 28px; border-radius: 4px; }
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--control); color: var(--text); font-weight: 500; box-shadow: 0 0.5px 2px rgba(0, 0, 0, 0.22), 0 0 0 0.5px var(--line); }
 .recent { margin: 0 -6px; }
-.recent button { width: 100%; display: flex; align-items: baseline; gap: 10px; min-height: 28px; padding: 4px 6px; border: 0; border-radius: var(--radius-sm); background: none; text-align: left; transition: background 0.1s; }
-.recent button:hover { background: var(--hover); }
-.recent button:active { background: var(--press); }
+/* The rows of a list are its own buttons; a button inside a row (Record) is a normal button. */
+.recent > button { width: 100%; display: flex; align-items: baseline; gap: 10px; min-height: 28px; padding: 4px 6px; border: 0; border-radius: var(--radius-sm); background: none; text-align: left; transition: background 0.1s; }
+.recent > button:hover { background: var(--hover); }
+.recent > button:active { background: var(--press); }
 .recent .n { flex: 1; }
 .recent .m { flex: none; font-size: 0.88em; color: var(--muted); white-space: nowrap; }
-.meetings .meeting { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 2px 6px; }
+/* A meeting: its title has the whole row; when and Record share the line under it. */
+.meetings .meeting { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; align-items: center; min-height: 30px; padding: 4px 6px; }
+.meetings .meeting .n { grid-column: 1 / -1; }
+.meetings .meeting .m { grid-column: 1; }
+.meetings .meeting button { grid-column: 2; grid-row: 2; }
 .b.small { height: 24px; padding: 0 10px; font-size: 0.92em; }
 html.win .b.small { height: 26px; }
 .links { margin: 0 -6px; display: flex; flex-direction: column; }
@@ -72,9 +77,10 @@ html.win .b { height: 32px; }
 .note.strong { font-weight: 600; }
 .muted .lv { visibility: hidden; }
 .mute-ready { margin-top: 6px; }
-.mute-ready .dim { padding: 0 6px 4px; font-size: 0.92em; line-height: 1.35; min-height: calc(2.7em + 4px); }
-/* The muted sentence keeps two lines of room while a call can be muted, said or not: Stop and
-   Mute never move when it comes and goes. */
+.mute-ready .dim { padding: 0 6px 4px; font-size: 0.92em; line-height: 1.35; min-height: calc(1.35em + 4px); white-space: nowrap; }
+/* The muted sentence keeps its room while a call can be muted, said or not: Stop and Mute never
+   move when it comes and goes. Before Start the room is one line (the sentence in fewer words,
+   app.js), so it does not read as a gap; during a call, two. */
 #mute-note { min-height: 2.8em; }
 .quiet { visibility: hidden; }
 .mute-ready button[aria-pressed="true"] { font-weight: 600; }
