@@ -87,6 +87,39 @@ app.whenReady().then(async () => {
   win.webContents.reload()
   await new Promise((resolve) => win.webContents.once('did-finish-load', resolve))
   await until('the sign-in view', () => shown('login-view'))
+  // On macOS the audio service's sandbox keeps the fake device from reading the tone file, and
+  // it records digital silence, which would prove nothing. Where the fake microphone is silent,
+  // the page's microphone is a 440 Hz tone made in the page instead: still a MediaStreamTrack
+  // the recorder records and disables like any other.
+  // FORGENOTES_PAGE_TONE=1 takes the page tone anywhere, to try the macOS path on another system.
+  const toneHeard = process.env.FORGENOTES_PAGE_TONE !== '1' && await run(`(async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    const ctx = new AudioContext({ sampleRate: 48000 }); await ctx.resume()
+    const analyser = ctx.createAnalyser(); analyser.fftSize = 8192
+    ctx.createMediaStreamSource(stream).connect(analyser)
+    await new Promise((r) => setTimeout(r, 600))
+    const buf = new Float32Array(analyser.fftSize); analyser.getFloatTimeDomainData(buf)
+    let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v))
+    stream.getTracks().forEach((t) => t.stop()); await ctx.close()
+    return peak > 0.05
+  })()`)
+  if (!toneHeard) {
+    await run(`(() => {
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+      navigator.mediaDevices.getUserMedia = async (constraints) => {
+        if (!constraints || !constraints.audio) return real(constraints)
+        const ctx = new AudioContext({ sampleRate: 48000 })
+        await ctx.resume()
+        const tone = ctx.createOscillator(); tone.frequency.value = 440
+        const level = ctx.createGain(); level.gain.value = 0.4
+        const out = ctx.createMediaStreamDestination()
+        tone.connect(level); level.connect(out); tone.start()
+        return out.stream
+      }
+      return true
+    })()`)
+  }
+  console.log(`  ..  the microphone is ${toneHeard ? "Chromium's fake device playing the tone file" : 'a tone made in the page'}`)
   await run(`document.getElementById('local-record-btn').click(); true`)
   await until('the device check', () => run(`document.getElementById('pf-mic') && !/Checking/.test(document.getElementById('pf-mic').textContent)`))
   if (await run(`Boolean(document.getElementById('first-run-dismiss')) && !document.getElementById('first-run').classList.contains('hidden')`)) await run(`document.getElementById('first-run-dismiss').click(); true`)
