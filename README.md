@@ -73,6 +73,18 @@ A personal note (a thought, an idea) that belongs to no meeting. Press **Alt+Shi
 - Change the shortcut, or turn it off, in Settings under Quick notes: press Change, then the keys (a modifier other than Shift alone, with a letter, a number or a function key). If another app already holds the shortcut, ForgeNotes says so and keeps the one it had. With the usual shortcut, it takes its second choice when the first is held, and the menus show which one it got.
 - Notes are private to the account and are read at notes.thecontentforge.io under Notes.
 
+## Meeting reminders from your calendar
+
+For someone signed in whose ForgeNotes account has a connected Google Calendar or Outlook (Pro, set up on the web under Settings > Calendar). Without it nothing changes.
+
+- A minute before a meeting with at least one other person, Windows shows "<title> is starting. Record?" ("has started" once it has, for up to five minutes). **Record** brings ForgeNotes forward and starts an Online call recording with the meeting's title. Clicking the notification itself opens ForgeNotes with the title filled in, without recording. All-day events, events you declined, events with nobody else invited and meetings already recorded (on another device, say) are left alone; each meeting is asked about once, and nothing is asked while a recording runs. When several are due at once there is one notification: a recording that starts by itself first, then the earliest, then the one with the most people.
+- **Start recording automatically when a meeting begins** (Settings > Calendar, off by default) records a meeting you organize or accepted at its start time, with no click, and shows "Recording started" with **Stop**. It starts up to two minutes late (the computer was asleep, say); after that you get the reminder instead. A tentative or unanswered invitation only gets the reminder. The spoken announcement works as for any other recording.
+- The next three meetings are in the tray popover and under New Recording in the window, each with **Record** (which records without bringing the window forward).
+- Turning **Meeting reminders from your calendar** off stops all of it, the lists included. Both settings are kept on this computer (`calendar.json` in the app data folder); the meetings already asked about are kept in `calendar-handled.json` so a restart does not ask again.
+- The main process reads `forgenotes_upcoming_events` as the signed-in person every 5 minutes, at sign-in, and when the window is focused or the computer wakes if the list is more than a minute old; errors wait 1, 2, 5, 15, then 30 minutes and are written once to `upload-log.txt`. The rules are `calendar-schedule.js`, the same file as in the macOS app (tested by `scripts/test-calendar-schedule.cjs`); the Windows plumbing is `calendar-service.js`.
+
+ForgeNotes only reads the calendar and records on this computer, as when you press Start.
+
 ## Building an installer
 
 ```sh

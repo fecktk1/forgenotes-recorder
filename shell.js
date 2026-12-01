@@ -55,6 +55,21 @@ function cleanNoteList(value) {
   }
   return list
 }
+
+// The next meetings on the calendar, as main hands them over: a key to ask for one by, a
+// one-line title, the start time, and whether it has begun. Nothing else reaches a surface.
+function cleanMeetingList(value) {
+  if (!Array.isArray(value)) return []
+  const list = []
+  for (const row of value.slice(0, 3)) {
+    if (!row || typeof row.key !== 'string' || !row.key || row.key.length > 400) continue
+    const at = typeof row.at === 'string' && Number.isFinite(Date.parse(row.at)) ? new Date(row.at).toISOString() : null
+    if (!at) continue
+    const title = String(row.title || '').replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)
+    list.push({ key: row.key, title: title || 'Your meeting', at, now: row.now === true })
+  }
+  return list
+}
 const STOP_FOR_QUIT_MS = 20000
 // The quick note shortcut: the first of these the system lets the app have. Another app
 // may already hold one (a shortcut belongs to whoever asked first).
@@ -108,6 +123,9 @@ function isNewer(candidate, current) {
 //   log(line)              the diagnostics log
 //   quitWhileRecording     'ask' when the shell must ask before quitting during a recording
 //                          (Windows); omitted where main already does (macOS)
+//   meetings()             optional: the next calendar meetings for the popover
+//                          ([{ key, title, at, now }]); call refresh() when they change
+//   recordMeeting(key)     optional: the popover's Record beside one of them
 function createShell(options) {
   const { getMainWindow, isRecorderFrame, getUpdater, log } = options
   let tray = null
@@ -207,8 +225,13 @@ function createShell(options) {
     const frame = event.senderFrame
     return Boolean(frame) && !frame.parent && surfaces().some((w) => w.webContents === event.sender)
   }
-  // What the surfaces are shown: the recorder's state, and how the quick note stands.
-  const shared = () => ({ ...state, notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) } })
+  // What the surfaces are shown: the recorder's state, how the quick note stands, and the
+  // next meetings on the calendar where main has them (options.meetings; none otherwise).
+  const meetings = () => {
+    if (typeof options.meetings !== 'function') return []
+    try { return cleanMeetingList(options.meetings()) } catch { return [] }
+  }
+  const shared = () => ({ ...state, notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) }, meetings: state.signedIn ? meetings() : [] })
   function broadcast() {
     const next = shared()
     for (const w of surfaces()) w.webContents.send('surface:state', next)
@@ -500,6 +523,10 @@ function createShell(options) {
     } else if (type === 'open-note') {
       openNote(String(command.id || ''))
       if (alive(popover)) popover.hide()
+    } else if (type === 'meeting' && typeof options.recordMeeting === 'function') {
+      // Record one of the listed meetings: main knows it by its key.
+      options.recordMeeting(String(command.key || '').slice(0, 400))
+      if (alive(popover)) popover.hide()
     } else if (type === 'hide' && alive(note) && event.sender === note.webContents) {
       note.hide()
     } else if (TO_SHELL.has(type)) {
@@ -695,6 +722,8 @@ function createShell(options) {
     // A quit was called off (Keep Recording): closing the window hides it again.
     quitCancelled: () => { quitting = false; syncBar() },
     isQuitting: () => quitting,
+    // Something the surfaces show changed outside the recorder page (the next meetings).
+    refresh: () => { if (started) broadcast() },
     onTheme: (fn) => { themeListeners.push(fn) },
     // For tests.
     state: () => state,
@@ -726,4 +755,4 @@ function windowChrome(dark) {
   }
 }
 
-module.exports = { createShell, windowChrome, isNewer, keyLabel, noteShortcut, parseLink, cleanNoteList, glassQuery, HAS_GLASS }
+module.exports = { createShell, windowChrome, isNewer, keyLabel, noteShortcut, parseLink, cleanNoteList, cleanMeetingList, glassQuery, HAS_GLASS }

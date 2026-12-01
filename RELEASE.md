@@ -2,6 +2,27 @@
 
 This repository ships Windows only. macOS ships separately from `fecktk1/forgenotes-recorder-mac`.
 
+## Version 1.4.0 (not released)
+
+- **Meeting reminders from your calendar.** For a signed-in account with a connected calendar (Pro), a notification a minute before a meeting with other people asks "<title> is starting. Record?". **Record** starts an Online call recording titled after the meeting. Declined, all-day, solo and already-recorded meetings are skipped, each meeting is asked about once, and nothing is asked while recording. Settings > Calendar turns it off.
+- **Start recording automatically when a meeting begins** (off by default): records an accepted or organized meeting at its start (up to two minutes late, then a reminder instead) and says so in a notification with **Stop**. Never while signed out, never for a declined meeting.
+- The next three meetings are in the tray popover and in the window, each with **Record**.
+- The scheduling rules are `calendar-schedule.js`, the same file as the macOS app's, so both apps decide alike.
+
+Notes for the GitHub release (paste-ready):
+
+```
+ForgeNotes Recorder 1.4.0 for Windows
+
+- Meeting reminders: if your ForgeNotes account has your calendar connected (Pro), ForgeNotes reminds you a minute before a meeting and records it on this computer when you press Record.
+- Optional: start recording automatically when a meeting begins. Turn it on in Settings > Calendar.
+- Your next meetings are listed in the window, each with a Record button.
+
+Internal unsigned Windows build. Windows SmartScreen may require More info, then Run anyway.
+```
+
+Not checked yet: a real notification on screen from the installed build (a development run has no Start-menu shortcut, so Windows may not show it), and a real connected calendar end to end.
+
 ## Version 1.2.0
 
 The app around the recorder was rebuilt (#41); capture, checkpoints and upload are unchanged.

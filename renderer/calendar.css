@@ -1,0 +1,10 @@
+/* Calendar prompt to record: the next few meetings under New Recording, each with Record,
+   and the Calendar settings. Windows only (styles.css is shared with the macOS app and stays
+   identical to its copy). */
+.upcoming-list { list-style: none; margin: 0; padding: 0; }
+.up-row:hover, .up-row:active { background: none; }
+.up-row .btn { height: 26px; padding: 0 10px; }
+html.win .up-row .btn { height: 28px; }
+/* One recording at a time: the buttons go while one runs. */
+body.is-recording .up-row .btn { display: none; }
+.set.dim .txt { opacity: 0.5; }

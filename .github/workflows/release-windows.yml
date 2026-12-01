@@ -44,7 +44,7 @@ jobs:
 
       - name: Audit dependencies and verify Electron media runtime, shell hardening and capture timing
         run: |
-          npm audit --audit-level=low
+          npm run audit:gate
           npm run test:media-runtime
           npm run test:shell
           npm run test:capture-runtime

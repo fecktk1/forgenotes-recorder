@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('surface', {
   // The latest state now, then every change.
   ready: () => ipcRenderer.invoke('surface:ready'),
   onState: (cb) => { ipcRenderer.on('surface:state', (_e, state) => cb(state)) },
-  // { type: 'start' | 'stop' | 'pause' | 'mode' | 'keep' | 'captions' | 'title' | 'recordings' | 'settings' | 'open' | 'updates' | 'hide' | 'quit' | 'new-note' | 'note' | 'open-note', ... }
+  // { type: 'start' | 'stop' | 'pause' | 'mode' | 'keep' | 'captions' | 'title' | 'recordings' | 'settings' | 'open' | 'updates' | 'hide' | 'quit' | 'new-note' | 'note' | 'open-note' | 'meeting', ... }
   command: (command) => ipcRenderer.send('surface:command', command),
   // The answer to a 'note' command: { ok: true }, or { ok: false, reason }.
   onNote: (cb) => { ipcRenderer.on('surface:note', (_e, answer) => cb(answer)) },
