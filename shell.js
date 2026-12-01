@@ -863,6 +863,7 @@ function createShell(options) {
     state: () => state,
     windows: () => ({ popover: alive(popover) ? popover : null, bar: alive(bar) ? bar : null, note: alive(note) ? note : null }),
     BAR_WIDTH,
+    BAR_WIDTH_MAX,
     togglePopover,
     showNote,
     notes: () => notes().list(),

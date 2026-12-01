@@ -45,8 +45,9 @@ const LONG = 'Quarterly partnership planning sync with the resort operations and
 const seeds = [
   { id: 'rec_1001', meta: { title: LONG, createdAt: new Date(Date.now() - 3600000).toISOString(), capture_profile: 'remote_dual_track', tracks: ['mic', 'system'], durationSec: 3184, state: 'saved', segments: [] } },
   { id: 'rec_1002', meta: { title: 'Weekly content planning', createdAt: new Date(Date.now() - day).toISOString(), capture_profile: 'remote_dual_track', tracks: ['mic', 'system'], durationSec: 2710, state: 'uploaded', sessionId: 'layout-test-session', segments: [] } },
-  { id: 'rec_1003', meta: { title: '', createdAt: new Date(Date.now() - 9 * day).toISOString(), capture_profile: 'room_single_mic', tracks: ['mic'], durationSec: 7642, state: 'recording', segments: [] } },
+  { id: 'rec_1003', meta: { title: '', createdAt: new Date(Date.now() - 3 * day).toISOString(), capture_profile: 'room_single_mic', tracks: ['mic'], durationSec: 7642, state: 'recording', segments: [] } },
   { id: 'rec_1004', meta: null }, // no readable meta.json: listed as unreadable
+  { id: 'rec_1005', meta: { title: 'Last month planning', createdAt: new Date(Date.now() - 35 * day).toISOString(), capture_profile: 'remote_dual_track', tracks: ['mic', 'system'], durationSec: 1440, state: 'saved', segments: [] } },
 ]
 // A window an earlier version left at 900 x 520 (below today's smallest height).
 fs.mkdirSync(userData, { recursive: true })
@@ -254,6 +255,34 @@ app.whenReady().then(async () => {
 
   // Every kind of saved recording, in the list and in the pane.
   await until('the saved recordings', `document.querySelectorAll('li[data-local-id]').length === ${seeds.length}`)
+  // The popover's recent recordings say their day: today the time, yesterday "Yesterday", this
+  // week the weekday, earlier the date; then how long, on one line.
+  const facts = await js(`[...document.querySelectorAll('#pending-list li[data-local-id]')].map((li) => ({ id: li.dataset.localId, facts: window.fnLayout.rowFacts(li) }))`)
+  const factsOf = (id) => facts.find((row) => row.id === id).facts
+  assert.match(factsOf('rec_1001'), /^\d{1,2}:\d{2}/, `today: the time (${factsOf('rec_1001')})`)
+  assert.match(factsOf('rec_1002'), /^Yesterday · 45 min/, `yesterday: "Yesterday" (${factsOf('rec_1002')})`)
+  assert.match(factsOf('rec_1003'), /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) · /, `this week: the weekday (${factsOf('rec_1003')})`)
+  assert.match(factsOf('rec_1005'), /^[A-Z][a-z]{2} \d{1,2} · 24 min/, `earlier: the date (${factsOf('rec_1005')})`)
+  const shell = global.__forgenotesShell
+  if (shell) {
+    if (!shell.windows().popover) shell.togglePopover()
+    await until('the popover', `true`)
+    let pop = null
+    for (let i = 0; i < 100 && !pop; i++) { pop = shell.windows().popover; if (!pop) await sleep(50) }
+    if (pop.webContents.isLoading()) await new Promise((resolve) => pop.webContents.once('did-finish-load', resolve))
+    await js(`window.fnLayout.changed(); true`)
+    const rowsAt = () => pop.webContents.executeJavaScript(`[...document.querySelectorAll('#recent > button')].map((b) => { const m = b.querySelector('.m'); const n = b.querySelector('.n'); return { facts: m.textContent, height: b.getBoundingClientRect().height, factsWhole: m.scrollWidth <= m.clientWidth + 1, title: n.clientWidth } })`, true)
+    for (let i = 0; i < 100; i++) { const rows = await rowsAt(); if (rows.length === 3 && /Yesterday/.test(rows.map((r) => r.facts).join())) break; await sleep(100) }
+    const rows = await rowsAt()
+    assert.deepEqual(rows.map((r) => r.facts.split(' · ')[0].replace(/^\d{1,2}:\d{2}.*$/, 'time').replace(/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/, 'weekday')), ['time', 'Yesterday', 'weekday'])
+    for (const row of rows) {
+      assert.ok(row.height < 34, `a recent recording keeps to one line (${row.height} px)`)
+      assert.equal(row.factsWhole, true, `"${row.facts}" in full`)
+      assert.ok(row.title >= 80, `the title keeps room (${row.title} px)`)
+    }
+    if (pop.isVisible()) shell.togglePopover()
+  }
+
   await click('tab-recordings')
   await check('recordings list')
   for (const [id, what] of [['rec_1001', 'not uploaded, long title'], ['rec_1002', 'uploaded'], ['rec_1003', 'interrupted'], ['rec_1004', 'unreadable']]) {
@@ -324,11 +353,51 @@ app.whenReady().then(async () => {
       const cut = el.scrollWidth > el.clientWidth + 1
       const lines = Math.ceil(natural / (room * 0.9))
       if (cut || lines > (mayWrap ? 2 : 1)) out.push(\`\${el.tagName.toLowerCase()} "\${el.textContent.trim().slice(0, 60)}": \${cut ? 'cut' : lines + ' lines with a tenth less room'} (\${natural} of \${Math.round(room)} px)\`)
+      // No caption ends with one word alone on its last line: at its own width, and down to a
+      // tenth narrower (another system's font, where the Store screenshots found "call." alone).
+      if (el.tagName === 'SPAN' && el.firstChild && el.firstChild.nodeType === 3) {
+        const words = [...el.firstChild.data.matchAll(/\\S+/g)]
+        const full = el.getBoundingClientRect().width
+        const keptWidth = el.style.maxWidth
+        for (const scale of [1, 0.97, 0.94, 0.91]) {
+          el.style.maxWidth = (full * scale) + 'px'
+          const tops = words.map((w) => { const r = document.createRange(); r.setStart(el.firstChild, w.index); r.setEnd(el.firstChild, w.index + w[0].length); return Math.round(r.getBoundingClientRect().top) })
+          const last = Math.max(...tops)
+          if (words.length > 1 && new Set(tops).size > 1 && tops.filter((top) => top === last).length === 1) {
+            out.push(\`span "\${el.textContent.trim().slice(0, 60)}": one word alone on its last line at \${Math.round(scale * 100)}% of its width\`)
+            break
+          }
+        }
+        el.style.maxWidth = keptWidth
+      }
     }
     return out
   })()`)
-  assert.deepEqual(captions, [], 'no Settings caption is cut')
+  assert.deepEqual(captions, [], 'no Settings caption is cut or leaves a word alone')
   await click('settings-open')
+
+  // The window's Coming up (Windows): an ordinary meeting title is shown whole at the default and
+  // the smallest width, beside its time and Record.
+  if (await js(`typeof renderUpcoming === 'function'`)) {
+    await js(`(() => { auth = { user_id: 'layout-test', access_token: 'x', refresh_token: 'x', expires_at: Date.now() + 3600000, email: '' }; renderUpcoming([
+      { key: 'a', title: 'Customer onboarding call', when: 'Today 2:00 PM' },
+      { key: 'b', title: 'Standup', when: 'Today 3:30 PM' },
+      { key: 'c', title: ${JSON.stringify(LONG)}, when: 'Tomorrow 9:00 AM' }]); return true })()`)
+    for (const size of [DEFAULT_SIZE, MIN_SIZE]) {
+      window.setContentSize(...size)
+      await until(`the page at ${size[0]}`, `window.innerWidth === ${size[0]} && window.innerHeight === ${size[1]}`)
+      if (size[0] < 620) await click('tab-recordings')
+      await sleep(150)
+      const up = await js(`[...document.querySelectorAll('#upcoming-list .t')].map((t) => ({ title: t.textContent, whole: t.scrollWidth <= t.clientWidth + 1, width: t.clientWidth }))`)
+      assert.equal(up.length, 3)
+      assert.equal(up[0].whole, true, `"Customer onboarding call" whole at ${size[0]} wide (${up[0].width} px)`)
+      assert.equal(up[1].whole, true)
+      assert.ok(up[2].width >= 150, `a long title still has the row (${up[2].width} px)`)
+      if (size[0] < 620) await click('tab-record')
+    }
+    window.setContentSize(...DEFAULT_SIZE)
+    await js(`renderUpcoming([]); auth = null; true`)
+  }
 
   // The record pane's fullest states at the smallest height the window allows: at the default
   // width the record controls, the muted sentence, what to do about call audio and three lines of
