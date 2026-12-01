@@ -252,7 +252,8 @@ body.is-paused .wave i { background: var(--faint); }
 .set + .set { border-top: 1px solid var(--line); }
 .set .txt { min-width: 0; display: flex; flex-direction: column; }
 .set .txt b { font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.set .txt > span { font-size: 0.88em; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A row's caption is said whole: it takes a second line rather than being cut. */
+.set .txt > span { font-size: 0.88em; line-height: 1.35; color: var(--muted); }
 .set select { flex: none; width: 200px; }
 .set .ctl { flex: none; display: flex; gap: 8px; }
 .set .key { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }

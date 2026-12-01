@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('surface', {
   command: (command) => ipcRenderer.send('surface:command', command),
   // The answer to a 'note' command: { ok: true }, or { ok: false, reason }.
   onNote: (cb) => { ipcRenderer.on('surface:note', (_e, answer) => cb(answer)) },
-  // The page's own height, so the window can fit it.
-  size: (height) => ipcRenderer.send('surface:size', { height }),
+  // The page's own height, so the window can fit it, and (the floating bar) the width its
+  // buttons and a readable title need.
+  size: (height, width) => ipcRenderer.send('surface:size', { height, width }),
 })

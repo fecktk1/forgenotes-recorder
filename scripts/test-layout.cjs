@@ -21,9 +21,10 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
-const DEFAULT_SIZE = [860, 580] // WINDOW_DEFAULT in main.js
-const TURN_SIZE = [619, 560] // just under the width where the list sits beside the pane
-const MIN_SIZE = [380, 520] // WINDOW_MIN in main.js
+const { WINDOW_DEFAULT, WINDOW_MIN } = require('../window-size')
+const DEFAULT_SIZE = [WINDOW_DEFAULT.width, WINDOW_DEFAULT.height]
+const TURN_SIZE = [619, WINDOW_MIN.height] // just under the width where the list sits beside the pane
+const MIN_SIZE = [WINDOW_MIN.width, WINDOW_MIN.height]
 const SIZES = [DEFAULT_SIZE, TURN_SIZE, MIN_SIZE]
 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'forgenotes-layout-test-'))
@@ -47,6 +48,9 @@ const seeds = [
   { id: 'rec_1003', meta: { title: '', createdAt: new Date(Date.now() - 9 * day).toISOString(), capture_profile: 'room_single_mic', tracks: ['mic'], durationSec: 7642, state: 'recording', segments: [] } },
   { id: 'rec_1004', meta: null }, // no readable meta.json: listed as unreadable
 ]
+// A window an earlier version left at 900 x 520 (below today's smallest height).
+fs.mkdirSync(userData, { recursive: true })
+fs.writeFileSync(path.join(userData, 'window-state.json'), JSON.stringify({ width: 900, height: 520 }))
 for (const seed of seeds) {
   const dir = path.join(userData, 'recordings', seed.id)
   fs.mkdirSync(dir, { recursive: true })
@@ -98,7 +102,7 @@ function probe(noScroll) {
     }
     if (!cut) problems.push(`reaches past the window: ${name(el)}`)
   }
-  const oneLine = '.btn, .tab, .mode-option, .field > span, .row .t, .row .m, .group-head, .side-note, .cap, .set .txt b, .set .txt span, .group h3, .settings-title, #mode-hint, #consent-copy, #output-name, .live-title, .time, #now-title, #now-sub, #d-title, .facts, .disclose .k, .disclose .v, #pause-btn, #foot-timer, .checkbox span, #mute-btn, .set .key'
+  const oneLine = '.btn, .tab, .mode-option, .field > span, .row .t, .row .m, .group-head, .side-note, .cap, .set .txt b, .group h3, .settings-title, #mode-hint, #consent-copy, #output-name, .live-title, .time, #now-title, #now-sub, #d-title, .facts, .disclose .k, .disclose .v, #pause-btn, #foot-timer, .checkbox span, #mute-btn, .set .key'
   for (const el of document.querySelectorAll(oneLine)) {
     if (!shown(el) || !el.textContent.trim()) continue
     if (lines(el) > 1) problems.push(`wraps onto ${lines(el)} lines: ${name(el)}`)
@@ -114,6 +118,62 @@ function probe(noScroll) {
   if (noScroll) {
     const view = [...document.querySelectorAll('.view')].find(shown)
     if (view && view.scrollHeight > view.clientHeight) problems.push(`the ${view.id} needs ${view.scrollHeight - view.clientHeight}px of scrolling`)
+  }
+  return problems
+}
+
+// Runs in the page: in the record pane, what must be in full view and is not, and what is
+// drawn over something else. Elements that do not fit may scroll out of sight; the captions'
+// own text scrolls by design, and Latest floats over it.
+function paneProblems(strict) {
+  const problems = []
+  const pane = document.querySelector('.pane')
+  const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' && el.getBoundingClientRect().width > 0 && !el.closest('.hidden')
+  const name = (el) => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}`
+  function seen(el) {
+    const r = el.getBoundingClientRect()
+    let box = { left: Math.max(0, r.left), top: Math.max(0, r.top), right: Math.min(innerWidth, r.right), bottom: Math.min(innerHeight, r.bottom) }
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      const style = getComputedStyle(up)
+      if (style.overflowY === 'visible' && style.overflowX === 'visible') continue
+      const c = up.getBoundingClientRect()
+      box = { left: Math.max(box.left, c.left), top: Math.max(box.top, c.top), right: Math.min(box.right, c.right), bottom: Math.min(box.bottom, c.bottom) }
+    }
+    return box
+  }
+  const whole = (el) => { const r = el.getBoundingClientRect(); const s = seen(el); return s.top <= r.top + 0.5 && s.bottom >= r.bottom - 0.5 && s.left <= r.left + 0.5 && s.right >= r.right - 0.5 }
+  const needed = [...pane.querySelectorAll('#start-btn, #stop-btn, #pause-btn, #mute-btn, #foot-timer, #mute-state, #capture-note, #status, #native-audio-fields .btn, #native-audio-status, #preflight-btn, .live-panel, .live-head, .live-latest, .live-scroll')].filter(shown)
+  // At the default width all of it is in view at once. Narrower, what does not fit may wait
+  // below in the pane's scroll, as long as scrolling reaches it.
+  const scrollsTo = (el) => {
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      const style = getComputedStyle(up)
+      if (/(auto|scroll)/.test(style.overflowY) && up.scrollHeight > up.clientHeight + 1) return true
+    }
+    return false
+  }
+  for (const el of needed) {
+    if (whole(el)) continue
+    if (!strict && scrollsTo(el)) continue
+    problems.push(`not in full view: ${name(el)} (${Math.ceil(el.getBoundingClientRect().bottom - seen(el).bottom)}px out of sight)`)
+  }
+  const parts = [...pane.querySelectorAll('button, select, input, h2, p, .msg, .live-panel, .live-scroll, .pf-row, .meter-row, #foot-timer, .wave')]
+    .filter((el) => shown(el) && !el.closest('select') && !(el.closest('.live-scroll') && !el.classList.contains('live-scroll')))
+  for (let i = 0; i < parts.length; i++) {
+    for (let j = i + 1; j < parts.length; j++) {
+      const a = parts[i]; const b = parts[j]
+      if (a.contains(b) || b.contains(a)) continue
+      if ([a, b].some((el) => el.classList.contains('live-latest')) && [a, b].some((el) => el.classList.contains('live-scroll'))) continue
+      const p = seen(a); const q = seen(b)
+      const w = Math.min(p.right, q.right) - Math.max(p.left, q.left)
+      const h = Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top)
+      if (w > 1 && h > 1) problems.push(`${name(a)} covers ${name(b)}`)
+    }
+  }
+  const scroller = document.querySelector('.live-scroll')
+  if (scroller && shown(scroller)) {
+    const line = parseFloat(getComputedStyle(document.getElementById('live-text')).lineHeight) || 20
+    if (scroller.clientHeight < line * 3 - 1) problems.push(`captions show ${Math.floor(scroller.clientHeight / line)} line(s)`)
   }
   return problems
 }
@@ -142,7 +202,9 @@ app.whenReady().then(async () => {
   const exists = (id) => js(`Boolean(document.getElementById(${JSON.stringify(id)}))`)
   const openRow = (id) => js(`document.querySelector('li[data-local-id="${id}"] .row').click()`)
 
-  assert.deepEqual(window.getContentSize(), DEFAULT_SIZE, 'the window opens at the default size')
+  assert.deepEqual(window.getContentSize(), [900, WINDOW_MIN.height], 'a window saved smaller than the minimum opens raised to it')
+  window.setContentSize(...DEFAULT_SIZE)
+  await new Promise((resolve) => setTimeout(resolve, 150))
 
   const failures = []
   let checked = 0
@@ -234,6 +296,94 @@ app.whenReady().then(async () => {
   await check('recording, microphone muted', { noScroll: true })
   await click('stop-btn')
   await until('the muted recording to be saved', `!rec && !document.body.classList.contains('is-recording')`)
+
+  // Every Settings row's words whole at the default size: no caption or label cut with an
+  // ellipsis, a caption on at most two lines, and all of it still so with a tenth less room (a
+  // system font a little wider than this one: the cut that only a person on a Mac saw). The
+  // account name is the person's own and may be cut.
+  await click('settings-open')
+  window.setContentSize(...DEFAULT_SIZE)
+  await until('the default size', `window.innerWidth === ${DEFAULT_SIZE[0]} && window.innerHeight === ${DEFAULT_SIZE[1]}`)
+  const captions = await js(`(() => {
+    const out = []
+    for (const el of document.querySelectorAll('#view-settings .set .txt > span, #view-settings .set .txt b')) {
+      if (!el.getClientRects().length || !el.textContent.trim() || el.id === 'account-email') continue
+      const row = el.closest('.set')
+      const rowStyle = getComputedStyle(row)
+      const gap = parseFloat(rowStyle.columnGap) || 0
+      const others = [...row.children].filter((c) => !c.contains(el) && c.getClientRects().length).reduce((sum, c) => sum + c.getBoundingClientRect().width + gap, 0)
+      const room = row.clientWidth - parseFloat(rowStyle.paddingLeft) - parseFloat(rowStyle.paddingRight) - others
+      const kept = el.style.whiteSpace
+      // The words' own width on one line (not the box's, which stretches to the row).
+      el.style.whiteSpace = 'nowrap'
+      const range = document.createRange(); range.selectNodeContents(el)
+      const natural = Math.ceil(range.getBoundingClientRect().width)
+      el.style.whiteSpace = kept
+      // A caption that may wrap may take two lines; anything held to one line must fit on it.
+      const mayWrap = el.tagName === 'SPAN' && getComputedStyle(el).whiteSpace !== 'nowrap'
+      const cut = el.scrollWidth > el.clientWidth + 1
+      const lines = Math.ceil(natural / (room * 0.9))
+      if (cut || lines > (mayWrap ? 2 : 1)) out.push(\`\${el.tagName.toLowerCase()} "\${el.textContent.trim().slice(0, 60)}": \${cut ? 'cut' : lines + ' lines with a tenth less room'} (\${natural} of \${Math.round(room)} px)\`)
+    }
+    return out
+  })()`)
+  assert.deepEqual(captions, [], 'no Settings caption is cut')
+  await click('settings-open')
+
+  // The record pane's fullest states at the smallest height the window allows: at the default
+  // width the record controls, the muted sentence, what to do about call audio and three lines of
+  // captions with Latest all in full view at once; at every width nothing over anything else, and
+  // what does not fit narrower waits in the pane's scroll.
+  const fullest = async (what) => {
+    for (const [width, height] of SIZES) {
+      window.setContentSize(width, height)
+      await until(`the page to be ${width} wide`, `window.innerWidth === ${width} && window.innerHeight === ${height}`)
+      await sleep(150)
+      const problems = await js(`(${paneProblems.toString()})(${width === DEFAULT_SIZE[0]})`)
+      for (const problem of problems) failures.push(`${what} at ${width}x${height}: ${problem}`)
+      console.log(`  ${problems.length ? 'FAIL' : 'ok  '}  ${what}, nothing hidden or covered, at ${width}x${height}`)
+    }
+    window.setContentSize(...DEFAULT_SIZE)
+    await sleep(80)
+  }
+  await js(`(() => { const box = document.getElementById('start-muted'); box.checked = true; box.dispatchEvent(new Event('change')); return true })()`)
+  // macOS: call audio refused by macOS, so its guidance (Open System Settings, Check again) is up
+  // as well. Only where macOS records call audio itself: the macOS app run on another system has
+  // no such path, and a half-made one would measure a state no Mac can be in.
+  const macGuidance = await js(`(() => {
+    if (typeof renderNativeAudioState !== 'function') return false
+    localStorage.setItem('fn_system_audio_pref', 'auto')
+    if (systemAudioChoice().path !== 'native') { localStorage.setItem('fn_system_audio_pref', 'blackhole'); return false }
+    if (typeof renderSystemAudioFields === 'function') renderSystemAudioFields()
+    renderNativeAudioState('denied')
+    return true
+  })()`)
+  if (!macGuidance) console.log('  ..  no macOS call-audio guidance on this system: measured on a Mac (CI)')
+  // Getting ready for the next call: the last recording's summary has been read and put away
+  // (it is about that recording), the device check says what to do about call audio.
+  await js(`(() => { if (typeof setCaptureNote === 'function') setCaptureNote(null); showStopNote(''); setStatus('Saved on this device. Play or upload it from Recordings.', 'ok'); return true })()`)
+  await fullest('before Start, muted, call audio refused')
+  await js(`localStorage.setItem('fn_system_audio_pref', 'blackhole'); typeof renderSystemAudioFields === 'function' && renderSystemAudioFields(); true`)
+  await click('start-btn')
+  await until('the muted recording', `rec && rec.mic && rec.mute.muted() && document.body.classList.contains('is-recording')`)
+  // A warning about call audio, and (macOS) live captions with more lines than fit, scrolled up
+  // so that Latest shows.
+  await js(`(() => {
+    typeof setCaptureNote === 'function'
+      ? setCaptureNote({ level: 'error', text: 'macOS is not giving ForgeNotes the call audio. To fix it, stop this recording, then open System Settings and turn on ForgeNotes Recorder.' })
+      : setStatus('System audio was unavailable (NotAllowedError: refused). Recording the microphone only.', 'warn')
+    const panel = document.getElementById('live-panel')
+    if (panel) {
+      panel.classList.remove('hidden')
+      document.getElementById('live-text').textContent = Array.from({ length: 14 }, (_, i) => 'Caption line ' + (i + 1) + ' with a few words of what was said.').join(' ')
+      document.getElementById('live-latest').classList.remove('hidden')
+    }
+    return true
+  })()`)
+  await fullest('recording, muted, call audio refused, captions on')
+  await click('stop-btn')
+  await until('the fullest recording to be saved', `!rec && !document.body.classList.contains('is-recording')`)
+  await js(`(() => { const box = document.getElementById('start-muted'); box.checked = false; box.dispatchEvent(new Event('change')); return true })()`)
 
   assert.deepEqual(failures, [], `layout problems:\n  ${failures.join('\n  ')}`)
   console.log(`Layout test passed: ${checked} measurements, nothing wraps, spills, scrolls sideways or wears a badge.`)

@@ -26,6 +26,13 @@ test('the words said while muted match whether call audio is being recorded', ()
   assert.equal(M.mutedSentence(false), 'Microphone muted. Nothing is being recorded.')
   assert.match(M.armedSentence(true), /starts muted\. Call audio still records\.$/)
   assert.match(M.armedSentence(false), /Nothing is recorded until you unmute\.$/)
+  // Call audio not settled yet (asked for after Start, or still being checked before it): the
+  // sentence makes no claim about it either way.
+  assert.equal(M.mutedSentence('live'), 'Microphone muted. Call audio is still recording.')
+  assert.equal(M.mutedSentence('none'), 'Microphone muted. Nothing is being recorded.')
+  assert.equal(M.mutedSentence('starting'), 'Microphone muted.')
+  assert.equal(M.armedSentence('checking'), 'Your microphone starts muted.')
+  for (const text of [M.mutedSentence('starting'), M.armedSentence('checking')]) assert.doesNotMatch(text, /call audio|nothing/i)
   for (const text of [M.mutedSentence(true), M.mutedSentence(false), M.armedSentence(true), M.armedSentence(false)]) {
     assert.doesNotMatch(text, new RegExp('[\\u2013\\u2014]'), 'no dashes in the copy')
   }

@@ -267,6 +267,47 @@ app.whenReady().then(async () => {
     else assert.equal(name.text, '', `no lone letters at ${width}px`)
   }
   await until('the title at the bar\'s own width', async () => (await text(callBar, 'name')) === 'Shell mute meeting')
+  // Live captions on: the Captions button joins the bar, and the bar widens so that a title
+  // such as "Untitled meeting" still has room. Mute and unmute still move nothing.
+  const captionsOn = (on) => run(main, `(() => {
+    let panel = document.getElementById('live-panel')
+    if (!panel) { panel = document.createElement('div'); panel.id = 'live-panel'; const t = document.createElement('p'); t.id = 'live-text'; panel.append(t); document.body.append(panel) }
+    panel.classList.toggle('hidden', !${on})
+    document.getElementById('live-text').textContent = 'A caption for the test.'
+    window.fnLayout.changed()
+    return true
+  })()`)
+  const titleRoom = () => run(callBar, `(() => {
+    const n = document.getElementById('name'); const probe = n.cloneNode(); probe.textContent = 'Untitled meeting'
+    probe.style.cssText = 'position:absolute;visibility:hidden;flex:none;width:auto;max-width:none'
+    document.body.append(probe); const need = probe.scrollWidth; probe.remove()
+    return { need, have: n.clientWidth, text: n.textContent, whole: n.scrollWidth <= n.clientWidth + 1 }
+  })()`)
+  for (const on of [true, false]) {
+    await captionsOn(on)
+    await until(`the bar's Captions button ${on ? 'to come' : 'to go'}`, async () => (await shown(callBar, 'captions')) === on)
+    await sleep(1300)
+    const room = await titleRoom()
+    assert.ok(room.have + 1 >= room.need, `captions ${on ? 'on' : 'off'}: the title has room for "Untitled meeting" (${room.have} of ${room.need} px)`)
+    assert.equal(room.text, 'Shell mute meeting')
+    if (on) {
+      assert.ok(callBar.getSize()[0] >= shell.BAR_WIDTH, 'the bar never narrower than its usual width')
+      const barControls = [[callBar, 'stop'], [callBar, 'mute'], [callBar, 'pause'], [callBar, 'captions']]
+      await nothingMoves('muting with captions on', barControls, () => run(callBar, `document.getElementById('mute').click(); true`), () => shell.state().mute.muted === true)
+      await until('the muted label with captions on', async () => (await text(callBar, 'name')) === 'Microphone muted')
+      await nothingMoves('unmuting with captions on', barControls, () => run(callBar, `document.getElementById('mute').click(); true`), () => shell.state().mute.muted === false)
+      // The widths already covered, with captions on: the title or nothing, never a lone letter.
+      const [onWidth, onHeight] = callBar.getSize()
+      for (const width of [360, 320, 290, onWidth]) {
+        callBar.setResizable(true); callBar.setSize(width, onHeight); callBar.setResizable(false)
+        await sleep(1300)
+        const name = await run(callBar, `(() => { const n = document.getElementById('name'); return { text: n.textContent, width: n.clientWidth } })()`)
+        if (name.width >= 40) assert.equal(name.text, 'Shell mute meeting', `captions on, the title is shown at ${width}px`)
+        else assert.equal(name.text, '', `captions on, no lone letters at ${width}px`)
+      }
+    }
+  }
+  await until('the bar back to its usual width with captions off', () => callBar.getSize()[0] === shell.BAR_WIDTH)
   // The popover opened over the bar: the bar steps aside (hidden, not moved) and comes back
   // where it was when the popover closes. The two never cover each other.
   if (popover.isVisible()) shell.togglePopover()
@@ -298,7 +339,7 @@ app.whenReady().then(async () => {
   const callId = fs.readdirSync(path.join(userData, 'recordings')).find((id) => id !== saved[0])
   await until('the call recording to be saved', () => JSON.parse(fs.readFileSync(path.join(userData, 'recordings', callId, 'meta.json'), 'utf8')).state === 'saved')
   const callSpans = JSON.parse(fs.readFileSync(path.join(userData, 'recordings', callId, 'meta.json'), 'utf8')).micMutedSpans
-  assert.equal(callSpans.length, 2, 'two muted stretches kept with the recording')
+  assert.equal(callSpans.length, 3, 'three muted stretches kept with the recording (bar and popover, shortcut, captions on)')
   for (const span of callSpans) assert.ok(span.end_ms > span.start_ms)
   await run(popover, `window.surface.command({ type: 'mode', mode: 'room' }); true`)
   await until('back to In person', () => shell.state().mode === 'room')
