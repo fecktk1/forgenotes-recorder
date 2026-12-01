@@ -1071,7 +1071,7 @@ function renderMute() {
   btn.classList.toggle('hidden', !available)
   if (btn.getAttribute('aria-pressed') !== String(muted)) btn.setAttribute('aria-pressed', String(muted))
   const label = muted ? 'Unmute microphone' : 'Mute microphone'
-  if ($('mute-label').textContent !== label) $('mute-label').textContent = label
+  if (btn.textContent !== label) btn.textContent = label
   const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioLive(current)) : FnMicMute.armedSentence($('system').checked)
   const state = $('mute-state')
   if (state.textContent !== text) state.textContent = text

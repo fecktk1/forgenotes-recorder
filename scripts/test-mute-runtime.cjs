@@ -148,7 +148,7 @@ app.whenReady().then(async () => {
   const callAudio = await run('callAudioLive(rec)')
   assert.equal(await text('mute-state'), callAudio ? 'Microphone muted. Call audio is still recording.' : 'Microphone muted. Nothing is being recorded.')
   assert.equal(await text('cap-mic'), 'Microphone muted')
-  assert.equal(await text('mute-label'), 'Unmute microphone')
+  assert.equal(await text('mute-btn'), 'Unmute microphone')
   assert.equal(await run(`document.querySelector('#meters .meter-row.muted') !== null`), true, 'the meter says muted instead of drawing a flat line')
   // The samples the recorder is handed: read from the very track it encodes.
   const tapped = await run(`(async () => {
