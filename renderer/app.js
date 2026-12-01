@@ -120,6 +120,7 @@ function setAuth(data) {
     email: (data.user && data.user.email) || (auth && auth.email) || '',
   }
   window.desktop.secureSet(data.refresh_token)
+  pushCalendarAuth()
   window.desktop.noteAccount?.(auth.user_id || null)
   scheduleNoteSnapshot(1500)
   void analytics?.identify(auth.user_id).then(value => { $('analytics-choice').checked = value })
@@ -135,6 +136,7 @@ async function signOut() {
   analytics?.reset()
   $('analytics-choice').checked = false
   auth = null
+  pushCalendarAuth()
   window.desktop.noteAccount?.(null)
   window.desktop.noteSnapshot?.([])
   stopPreflightMeter()
@@ -248,6 +250,121 @@ window.desktop.onShellCommand?.(async (command) => {
     answer(false, e && e.httpStatus ? `${e.httpStatus} ${String(e.message || '').slice(0, 60)}` : 'offline')
   }
 })
+
+// ---------------------------------------------------------------- calendar prompt to record
+// main (calendar-service.js) reads the signed-in person's upcoming meetings, reminds them a
+// minute before one starts and, if they chose it, starts recording by itself. It needs the
+// sign-in this page holds: the access token is handed over whenever it changes, and renewed
+// when main asks. Main asks this page to record (calendar-record) exactly as Start would, in
+// the Online call setup with the meeting's title, and is told whether it started.
+function pushCalendarAuth() {
+  const value = auth && auth.user_id && auth.access_token
+    ? { userId: auth.user_id, accessToken: auth.access_token, expiresAt: auth.expires_at }
+    : null
+  try { window.desktop.calendarAuth?.(value) } catch { /* the calendar is a convenience */ }
+  renderCalendarGroup()
+}
+
+window.desktop.onCalendarNeedToken?.(() => {
+  if (!auth) { pushCalendarAuth(); return }
+  // getToken renews a token close to expiry, and setAuth hands the new one over.
+  getToken().then(() => pushCalendarAuth()).catch(() => {})
+})
+
+// The Record pane, in the Online call setup, titled after the meeting. Nothing changes while
+// a recording runs.
+function prepareFromCalendar(command) {
+  if (rec) return
+  $('new-rec').click() // layout.js: show the Record pane
+  setCaptureProfile('remote_dual_track', { check: false })
+  const source = typeof command.source === 'string' ? command.source : ''
+  if (source && [...$('source').options].some((option) => option.value === source)) $('source').value = source
+  $('title').value = String(command.title || '').slice(0, 200)
+  $('title').dispatchEvent(new Event('input'))
+}
+
+let calendarStarting = false
+async function recordFromCalendar(command) {
+  const answer = (ok, reason) => { try { window.desktop.calendarResult?.({ key: command.key, ok, reason }) } catch { /* main stops waiting */ } }
+  if (!auth) { answer(false, 'signed_out'); return }
+  if (rec || calendarStarting) { answer(false, 'busy'); return }
+  if ($('recorder-view').classList.contains('hidden')) { answer(false, 'not_ready'); return }
+  calendarStarting = true
+  try {
+    prepareFromCalendar(command)
+    await startRecording()
+  } catch (e) {
+    void diag(`calendar: the recording could not start: ${(e && e.message) || e}`)
+  } finally {
+    calendarStarting = false
+  }
+  answer(Boolean(rec), rec ? undefined : 'failed')
+}
+
+window.desktop.onShellCommand?.((command) => {
+  if (!command || typeof command.type !== 'string' || typeof command.title !== 'string') return
+  if (command.type === 'calendar-record' && typeof command.key === 'string') void recordFromCalendar(command)
+  else if (command.type === 'calendar-open' && auth && !$('recorder-view').classList.contains('hidden')) prepareFromCalendar(command)
+})
+
+// The next few meetings, under New Recording, each with Record. Main sends the list (it is
+// empty while signed out, with reminders off, or without a connected calendar).
+function renderUpcoming(list) {
+  const items = auth && Array.isArray(list) ? list.slice(0, 3) : []
+  const ul = $('upcoming-list')
+  ul.replaceChildren()
+  for (const item of items) {
+    if (!item || typeof item.key !== 'string') continue
+    const li = document.createElement('li')
+    li.className = 'row up-row'
+    const txt = document.createElement('span'); txt.className = 'txt'
+    const title = document.createElement('span'); title.className = 't clip'
+    title.textContent = String(item.title || 'Untitled meeting')
+    title.title = title.textContent
+    const when = document.createElement('span'); when.className = 'm clip'
+    when.textContent = String(item.when || '')
+    txt.append(title, when)
+    const record = document.createElement('button')
+    record.type = 'button'
+    record.className = 'btn up-rec'
+    record.textContent = 'Record'
+    record.setAttribute('aria-label', `Record ${title.textContent}`)
+    record.onclick = () => window.desktop.calendarRecord?.(item.key)
+    li.append(txt, record)
+    ul.appendChild(li)
+  }
+  $('upcoming').classList.toggle('hidden', !ul.children.length)
+}
+window.desktop.onCalendarUpcoming?.(renderUpcoming)
+
+// Settings: reminders (on unless turned off) and auto-start (off unless turned on), kept on
+// this computer. Shown only while signed in: the calendar belongs to the account.
+function renderCalendarSettings(value) {
+  if (!value) return
+  $('cal-remind').checked = value.remind !== false
+  $('cal-auto').checked = value.autoStart === true
+  $('cal-auto').disabled = value.remind === false
+  $('cal-auto-row').classList.toggle('dim', value.remind === false)
+}
+
+function renderCalendarGroup() {
+  const group = $('calendar-group')
+  if (group) group.classList.toggle('hidden', !auth)
+  if (!auth) renderUpcoming([])
+}
+
+async function saveCalendarSettings(change) {
+  try {
+    renderCalendarSettings(await window.desktop.calendarSettings(change))
+  } catch {
+    // main could not answer: show what it has
+    void loadCalendarSettings()
+  }
+}
+
+async function loadCalendarSettings() {
+  try { renderCalendarSettings(await window.desktop.calendarSettings()) } catch { /* the defaults stay shown */ }
+}
 
 // ---------------------------------------------------------------- recorder view
 async function enterRecorder() {
@@ -1777,6 +1894,11 @@ function wireEvents() {
   window.desktop.onSilenceKeep(keepRecording)
   // The computer going to sleep and waking up (main.js forwards powerMonitor).
   window.desktop.onPower(onPower)
+  // Calendar prompt to record: the two settings (main keeps them).
+  $('cal-remind').onchange = (e) => saveCalendarSettings({ remind: e.target.checked })
+  $('cal-auto').onchange = (e) => saveCalendarSettings({ autoStart: e.target.checked })
+  void loadCalendarSettings()
+  renderCalendarGroup()
   $('preflight-btn').onclick = runPreflight
   $('mic').onchange = () => { if (!rec) runPreflight() }
   $('mode-online').onclick = () => setCaptureProfile('remote_dual_track')

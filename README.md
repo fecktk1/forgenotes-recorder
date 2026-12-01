@@ -73,6 +73,18 @@ A personal note (a thought, an idea) that belongs to no meeting. Press **Alt+Shi
 - Change the shortcut, or turn it off, in Settings under Quick notes: press Change, then the keys (a modifier other than Shift alone, with a letter, a number or a function key). If another app already holds the shortcut, ForgeNotes says so and keeps the one it had. With the usual shortcut, it takes its second choice when the first is held, and the menus show which one it got.
 - Notes are private to the account and are read at notes.thecontentforge.io under Notes.
 
+## Meeting reminders from your calendar
+
+For someone signed in whose ForgeNotes account has a connected Google Calendar or Outlook (Pro, set up on the web under Settings > Calendar). Without it nothing changes.
+
+- A minute before a meeting with at least one other person, Windows shows "<title> is starting. Record?". **Record** brings ForgeNotes forward and starts an Online call recording with the meeting's title. Clicking the notification itself opens ForgeNotes with the title filled in. All-day events, events you declined and events with nobody else invited are left alone, each meeting is asked about once, and nothing is asked while a recording runs.
+- **Start recording automatically when a meeting begins** (Settings > Calendar, off by default) records a meeting you organize or accepted at its start time, with no click, and shows "Recording started" with **Stop**. A tentative or unanswered invitation still only gets the reminder. The spoken announcement works as for any other recording.
+- The next three meetings are listed under New Recording, each with **Record**.
+- Turning **Meeting reminders from your calendar** off stops all of it, the list included. Both settings are kept on this computer (`calendar.json` in the app data folder); the meetings already asked about are kept in `calendar-handled.json` so a restart does not ask again.
+- The main process reads `forgenotes_upcoming_events` as the signed-in person every 5 minutes (10 when there is nothing coming up), at sign-in, when the window is focused and after sleep; errors back off up to 30 minutes and are written once to `upload-log.txt`. The rules are in `calendar-prompt.js` (tested by `scripts/test-calendar-prompt.cjs`), the plumbing in `calendar-service.js`.
+
+ForgeNotes only reads the calendar and records on this computer, as when you press Start.
+
 ## Building an installer
 
 ```sh

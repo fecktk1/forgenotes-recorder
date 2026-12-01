@@ -6,6 +6,7 @@
     <title>ForgeNotes Recorder</title>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="calendar.css" />
   </head>
   <body data-view="record">
     <!-- The main window: recordings listed by day on the system's glass, beside one pane (a
@@ -31,6 +32,11 @@
             <span class="live-dot" aria-hidden="true"></span>
             <span class="txt"><span id="new-rec-title" class="t clip">New Recording</span><span id="new-rec-sub" class="m clip hidden"></span></span>
           </button>
+          <!-- The next few meetings on the connected calendar, each with Record (app.js). -->
+          <section id="upcoming" class="hidden" aria-label="Coming up">
+            <p class="group-head">Coming up</p>
+            <ul id="upcoming-list" class="upcoming-list"></ul>
+          </section>
           <section id="pending-view" class="hidden">
             <ul id="pending-list" class="pending-list"></ul>
           </section>
@@ -279,6 +285,22 @@
             <p id="silence-load-failed" class="hint hidden"><span id="silence-load-text"></span>
               <button id="silence-retry" class="btn link small-link" type="button">Try again</button></p>
             <p id="silence-more" class="hint hidden"></p>
+          </section>
+
+          <!-- Calendar prompt to record (calendar-service.js). Kept on this computer; shown while signed in. -->
+          <section id="calendar-group" class="group hidden">
+            <h3>Calendar</h3>
+            <div class="list">
+              <label class="set">
+                <div class="txt"><b title="Meeting reminders from your calendar">Meeting reminders from your calendar</b><span>Asks to record a minute before a meeting.</span></div>
+                <input id="cal-remind" type="checkbox" checked />
+              </label>
+              <label id="cal-auto-row" class="set">
+                <div class="txt"><b title="Start recording automatically when a meeting begins">Start recording automatically when a meeting begins</b><span>Tells you when it starts, with Stop.</span></div>
+                <input id="cal-auto" type="checkbox" />
+              </label>
+            </div>
+            <p class="hint">Uses the calendar connected to your ForgeNotes account on the web. ForgeNotes reminds you and records on this computer.</p>
           </section>
 
           <section class="group">

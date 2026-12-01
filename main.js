@@ -501,13 +501,40 @@ shell.onTheme((dark) => {
   mainWindow.setTitleBarOverlay(chrome.titleBarOverlay)
 })
 
+// ---------- calendar prompt to record ----------
+// Reminds the signed-in person a minute before a meeting on their connected calendar and,
+// when they chose it, starts recording by itself (calendar-service.js; the decisions are
+// calendar-prompt.js). Nothing happens while signed out or without a connected calendar.
+const { createCalendarService } = require('./calendar-service')
+let calendar = null
+
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 
 app.whenReady().then(() => {
   if (!shell.start()) return
+  calendar = createCalendarService({
+    ipcMain,
+    Notification,
+    handle,
+    isRecorderFrame,
+    getMainWindow: () => mainWindow,
+    showMain: () => shell.showMain(),
+    isRecording: () => Boolean(shell.state().recording),
+    loadConfig,
+    dataDir: USER_DATA(),
+    log: appendLog,
+    icon: path.join(__dirname, 'icon.png'),
+  })
+  // Development and tests only, as for the shell: a way to reach it from a script.
+  if (!app.isPackaged) global.__forgenotesCalendar = calendar
   createWindow()
+  mainWindow.on('focus', () => calendar.focused())
+  app.on('will-quit', () => calendar.stop())
   powerMonitor.on('suspend', () => sendPower('suspend'))
-  powerMonitor.on('resume', () => sendPower('resume'))
+  powerMonitor.on('resume', () => {
+    sendPower('resume')
+    calendar.resumed()
+  })
   // Check GitHub Releases for a newer version, download it, and install on next quit.
   // Unsigned is fine on Windows: electron-updater verifies the download by sha512.
   // NOT in the Store build: a Store-installed app is updated by the Store, and an app that

@@ -63,6 +63,26 @@ contextBridge.exposeInMainWorld('desktop', {
     return () => ipcRenderer.removeListener('silence:keep', handler)
   },
 
+  // Calendar prompt to record (calendar-service.js in main). The page hands main the sign-in
+  // it needs to read upcoming meetings ({ userId, accessToken, expiresAt } or null), renews
+  // it when asked, says whether a recording main asked for started ({ key, ok, reason }),
+  // and shows the next few meetings ([{ key, title, when }]) with a Record button each.
+  calendarAuth: (value) => ipcRenderer.send('calendar:auth', value),
+  onCalendarNeedToken: (cb) => {
+    const handler = () => cb()
+    ipcRenderer.on('calendar:need-token', handler)
+    return () => ipcRenderer.removeListener('calendar:need-token', handler)
+  },
+  calendarResult: (result) => ipcRenderer.send('calendar:result', result),
+  calendarRecord: (key) => ipcRenderer.send('calendar:record', key),
+  onCalendarUpcoming: (cb) => {
+    const handler = (_e, list) => cb(list)
+    ipcRenderer.on('calendar:upcoming', handler)
+    return () => ipcRenderer.removeListener('calendar:upcoming', handler)
+  },
+  // { remind, autoStart }: nothing to read them, an object with either to change them.
+  calendarSettings: (request) => ipcRenderer.invoke('calendar:settings', request),
+
   // Local recording fallback / offline queue. Blobs cross IPC as ArrayBuffers.
   saveRecording: (localId, meta, segments) => ipcRenderer.invoke('rec:save', { localId, meta, segments }),
   checkpoint: (localId, meta, segment) => ipcRenderer.invoke('rec:checkpoint', { localId, meta, segment }),
