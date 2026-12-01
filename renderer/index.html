@@ -303,8 +303,8 @@
             <p class="hint">Uses the calendar connected to your ForgeNotes account on the web. ForgeNotes reminds you and records on this computer.</p>
           </section>
 
-          <!-- Mute my microphone (app.js, mic-mute.js; the shortcut is held by shell.js while a
-               call is recorded). -->
+          <!-- Mute my microphone (app.js, mic-mute.js; the chosen shortcut is held by shell.js
+               while a call is recorded). -->
           <section class="group">
             <h3>Microphone</h3>
             <div class="list">
@@ -312,11 +312,12 @@
                 <div class="txt"><b>Start with my microphone muted</b><span>Online calls only. Call audio still records.</span></div>
                 <input id="start-muted" type="checkbox" />
               </label>
-              <div class="set">
-                <div class="txt"><b>Mute shortcut</b><span id="mute-key-status">Mutes or unmutes your microphone from any app.</span></div>
-                <span id="mute-key-now" class="key"></span>
-              </div>
+              <label class="set">
+                <div class="txt"><b>Mute shortcut</b><span id="mute-key-status">Mutes or unmutes your microphone from any app during a call.</span></div>
+                <select id="mute-key-choice" aria-label="Mute shortcut"></select>
+              </label>
             </div>
+            <p id="mute-key-note" class="hint hidden">Another app that uses the same keys can take them. If the shortcut does nothing, choose the other one.</p>
           </section>
 
           <section class="group">

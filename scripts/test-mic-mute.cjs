@@ -80,6 +80,26 @@ test('every sentence in this app that says only the microphone is recorded is co
   assert.ok(checked >= 3, `found the app's call-audio warnings (${checked})`)
 })
 
+test('after Stop with no call audio, the summary counts the kept muted stretches', () => {
+  const spans = [{ start_ms: 0, end_ms: 150000 }, { start_ms: 160000, end_ms: null }]
+  assert.equal(M.mutedMsOf(spans, 200000), 190000, 'a stretch left running ends with the recording')
+  assert.equal(M.mutedMsOf([], 200000), 0)
+  assert.equal(M.mutedMsOf(null, 200000), 0)
+  // Never muted: the app's own sentence stands.
+  assert.equal(M.noCallAudioHead({ mutedMs: 0, lengthMs: 60000 }), null)
+  // Muted for part of it: how long, in words, and no claim that the microphone was recorded then.
+  const part = M.noCallAudioHead({ mutedMs: 190000, lengthMs: 200000 })
+  assert.equal(part, 'This recording has no call audio, and your microphone was muted for 3 minutes of it. Only the time it was unmuted was recorded.')
+  assert.doesNotMatch(part, /only your microphone was recorded/i)
+  assert.match(M.noCallAudioHead({ mutedMs: 45000, lengthMs: 90000 }), /muted for 45 seconds of it/)
+  // Muted throughout: nothing was recorded, said plainly.
+  for (const lengthMs of [200000, 200100]) {
+    assert.equal(M.noCallAudioHead({ mutedMs: 200000, lengthMs }), 'Nothing was recorded: your microphone was muted for the whole recording and there was no call audio.')
+  }
+  assert.equal(M.lengthInWords(3725000), '1 hour 2 minutes')
+  assert.equal(M.lengthInWords(1000), '1 second')
+})
+
 test('the setting is off unless chosen, and an unreadable store is off', () => {
   const store = new Map()
   const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) }

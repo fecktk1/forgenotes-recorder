@@ -539,6 +539,7 @@ function setPreflightRow(id, state, label, detail) {
   row.querySelector('.pf-ic').textContent = { checking: '…', ok: '✓', warn: '!', fail: '✕', skip: '–' }[state] || '…'
   row.querySelector('.pf-label').textContent = label
   row.querySelector('.pf-detail').textContent = detail
+  renderMute()
 }
 
 function stopPreflightMeter() {
@@ -1021,6 +1022,14 @@ function setMicTracks(current, enabled) {
 }
 
 // Call audio is being recorded right now.
+// Before Start: will the next recording have call audio to keep recording? Only with "Record
+// the call audio" on, and not when the device check says the call-audio output is missing.
+function callAudioExpected() {
+  if (!$('system').checked) return false
+  const row = document.getElementById('pf-output')
+  return !(row && (row.classList.contains('fail') || row.classList.contains('warn')))
+}
+
 function callAudioLive(current) {
   return Boolean(current) && streamLive(current.systemStream)
 }
@@ -1077,7 +1086,7 @@ function renderMute() {
   // Before Start the sentence belongs beside the record controls, which are there only once
   // someone has signed in or chosen to record without an account: never on the sign-in screen.
   const signedIn = !$('recorder-view').classList.contains('hidden')
-  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioLive(current)) : signedIn ? FnMicMute.armedSentence($('system').checked) : ''
+  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioLive(current)) : signedIn ? FnMicMute.armedSentence(callAudioExpected()) : ''
   const state = $('mute-state')
   if (state.textContent !== text) state.textContent = text
   state.classList.toggle('hidden', !text)

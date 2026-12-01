@@ -301,9 +301,28 @@ app.whenReady().then(async () => {
   await run(`document.getElementById('mute-btn').click(); true`)
   await until('unmuted with no call audio', () => run('!rec.mute.muted()'))
   assert.match(await run('document.body.innerText'), MIC_CLAIM, 'unmuted, the warning says again that only the microphone is recorded')
+  await sleep(1500) // a stretch unmuted before Stop
   await run(`document.getElementById('stop-btn').click(); true`)
   await until('the recording with no call audio to stop', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
   step('muted with no call audio: every word agrees that nothing is recorded; unmuted, the warning is back')
+  // After Stop, where the app sums up a recording with no call audio (macOS), it counts the
+  // muted stretch and never says the microphone was recorded for the muted part.
+  const readSummary = () => run(`document.getElementById('capture-note') ? document.getElementById('capture-note').textContent : ''`)
+  await until('the saved state after Stop', () => run(`/Saved on this device/.test(document.getElementById('status').textContent)`), 15000)
+  const summary = await readSummary()
+  if (/no call audio|Nothing was recorded/i.test(summary)) {
+    assert.match(summary, /muted for \d+ seconds? of it/, `the summary counts the muted stretch: ${summary}`)
+    assert.doesNotMatch(summary, /only your microphone was recorded/i)
+    step('after Stop, the summary says how long the microphone was muted')
+  }
+
+  // ---- before Start, the line follows the device check's call-audio state
+  const callRow = await run(`document.getElementById('pf-output') ? 'output' : 'system'`)
+  await run(`setPreflightRow(${JSON.stringify(callRow)}, 'warn', 'Call audio', 'Not available for this test.'); true`)
+  assert.equal(await text('mute-state'), 'Your microphone starts muted. Nothing is recorded until you unmute.', 'no promise of call audio the device check says is missing')
+  await run(`setPreflightRow(${JSON.stringify(callRow)}, 'ok', 'Call audio', 'Available for this test.'); true`)
+  assert.equal(await text('mute-state'), await run('FnMicMute.armedSentence(callAudioExpected())'))
+  step('before Start, the muted line promises call audio only when the device check has it')
 
   // ---- the sentence before Start belongs beside the record controls, never the sign-in screen
   await run(`document.getElementById('settings-open').click(); document.getElementById('signout-btn').click(); true`)

@@ -20,8 +20,9 @@ contextBridge.exposeInMainWorld('desktop', {
   noteSnapshot: (rows) => ipcRenderer.send('shell:note-snapshot', rows),
   // The quick note shortcut: nothing to read it, { set: 'default' | 'off' | accelerator } to change it.
   noteShortcut: (request) => ipcRenderer.invoke('note:shortcut', request),
-  // The mute shortcut, held while an Online call is recorded: { held, label, refused, usual, fallback }.
-  muteShortcut: () => ipcRenderer.invoke('mute:shortcut'),
+  // The mute shortcut, held while an Online call is recorded: nothing to read it, or
+  // { set: 'usual' | 'other' | 'off' } to choose it. Answers { choice, usual, other, held, refused, ... }.
+  muteShortcut: (request) => ipcRenderer.invoke('mute:shortcut', request),
   checkForUpdates: (request) => ipcRenderer.invoke('update:check', request),
   // A menu drawn by the system at the pointer: [{ id, label, enabled } | { type: 'separator' }].
   // Resolves to the chosen id, or null.

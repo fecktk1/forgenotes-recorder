@@ -76,9 +76,11 @@ const STOP_FOR_QUIT_MS = 20000
 // The quick note shortcut: the first of these the system lets the app have. Another app
 // may already hold one (a shortcut belongs to whoever asked first).
 const NOTE_KEYS = IS_MAC ? ['Control+Alt+N', 'Control+Alt+Command+N'] : ['Alt+Shift+N', 'Control+Alt+Shift+N']
-// The mute shortcut: the first of these the system lets the app have. Held only while an
-// Online call is being recorded (an In person recording has nothing to mute), so the keys
-// are free for other apps the rest of the time.
+// The mute shortcut: the person chooses the usual one, the other one, or none, in Settings.
+// Held only while an Online call is being recorded (an In person recording has nothing to
+// mute), so the keys are free for other apps the rest of the time. There is no automatic
+// fallback: macOS reports a registration as made even when another app takes the keys, so
+// "it worked" cannot be known here. Windows does report a refusal, and it is said in words.
 const MUTE_KEYS = IS_MAC ? ['Control+Alt+M', 'Control+Alt+Command+M'] : ['Alt+Shift+M', 'Control+Alt+Shift+M']
 const NOTE_SEND_MS = 45000 // how long one upload may take before it is tried again
 const NOTE_RETRY_MS = 60000
@@ -153,7 +155,8 @@ function createShell(options) {
   let quitting = false
   let state = { signedIn: false, recording: false, paused: false, timer: '00:00', recent: [], count: 0 }
   let muteKey = null // the mute shortcut the system gave the app for this recording, or null
-  let muteRefused = false // this recording asked for one and every key was taken
+  let muteRefused = false // this recording asked for the chosen one and the system refused it
+  let muteChoice = 'usual' // what the person chose: 'usual', 'other' or 'off'
   let menuShape = '' // what the menus were last built for
 
   const mainWindow = () => { const w = getMainWindow(); return w && !w.isDestroyed() ? w : null }
@@ -282,6 +285,7 @@ function createShell(options) {
     if (!alive(popover)) {
       popover = surfaceWindow('popover.html', { mac: 'popover' }, { width: 300, height: 300, movable: false })
       popover.on('blur', () => { if (alive(popover) && !popover.webContents.isDevToolsOpened()) popover.hide() })
+      for (const name of ['show', 'hide', 'move', 'resize']) popover.on(name, syncBar)
       popover.once('ready-to-show', () => { placePopover(); popover.show() })
       return
     }
@@ -292,10 +296,15 @@ function createShell(options) {
 
   // The bar is there while a recording runs and the recorder window is not what the person
   // is looking at. It never takes the keyboard away from the call.
+  // Do two windows' rectangles share any pixel?
+  const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+  // The popover is open where the bar is: the bar steps aside (hidden, not moved) until the
+  // popover closes, so neither covers the other and no control moves under the pointer.
+  const popoverOverBar = () => alive(popover) && popover.isVisible() && alive(bar) && overlaps(popover.getBounds(), bar.getBounds())
   function syncBar() {
     const w = mainWindow()
     const inFront = Boolean(w) && w.isVisible() && !w.isMinimized() && w.isFocused()
-    const wanted = Boolean(state.recording) && !inFront && !quitting
+    const wanted = Boolean(state.recording) && !inFront && !quitting && !popoverOverBar()
     if (!wanted) { if (alive(bar) && bar.isVisible()) bar.hide(); return }
     if (!alive(bar)) {
       // Wide enough for the clock, the name and every button at once (Captions, Mute or Unmute,
@@ -304,7 +313,7 @@ function createShell(options) {
       barPlaced = false
       bar.setAlwaysOnTop(true, 'floating')
       if (IS_MAC) bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-      bar.once('ready-to-show', () => { placeBar(); if (state.recording) bar.showInactive() })
+      bar.once('ready-to-show', () => { placeBar(); if (state.recording && !popoverOverBar()) bar.showInactive() })
       return
     }
     if (!bar.isVisible()) { placeBar(); bar.showInactive() }
@@ -385,44 +394,84 @@ function createShell(options) {
   })
 
   // ---------------------------------------------------------------- mute shortcut
-  // Asked for when an Online call recording starts (state.mute.available), let go at Stop.
-  // Returns true when what Settings shows has changed.
+  // The chosen keys are asked for when an Online call recording starts (state.mute.available)
+  // and let go at Stop. Returns true when what Settings shows has changed.
+  const MUTE_CHOICES = ['usual', 'other', 'off']
+  const muteChoiceFile = () => path.join(app.getPath('userData'), 'mute-shortcut.json')
+  function readMuteChoice() {
+    try {
+      const stored = JSON.parse(fs.readFileSync(muteChoiceFile(), 'utf8'))
+      return MUTE_CHOICES.includes(stored && stored.shortcut) ? stored.shortcut : 'usual'
+    } catch {
+      return 'usual'
+    }
+  }
+  const chosenMuteKey = () => (muteChoice === 'off' ? null : muteChoice === 'other' ? MUTE_KEYS[1] : MUTE_KEYS[0])
   const muteWanted = () => Boolean(state.recording) && Boolean(state.mute && state.mute.available) && !quitting
+  function releaseMuteKey() {
+    const changed = Boolean(muteKey) || muteRefused
+    if (muteKey) { try { globalShortcut.unregister(muteKey) } catch { /* already gone */ } }
+    muteKey = null
+    muteRefused = false
+    return changed
+  }
   function syncMuteKey() {
-    if (!muteWanted()) {
-      const changed = Boolean(muteKey) || muteRefused
-      if (muteKey) { try { globalShortcut.unregister(muteKey) } catch { /* already gone */ } }
-      muteKey = null
-      muteRefused = false
-      return changed
+    const wanted = muteWanted() ? chosenMuteKey() : null
+    if (!wanted) return releaseMuteKey()
+    if (muteKey === wanted || muteRefused) return false
+    releaseMuteKey()
+    let held = false
+    try {
+      // The quick note's own keys are never taken from it.
+      held = wanted !== noteKey && globalShortcut.register(wanted, pressMuteKey)
+    } catch {
+      held = false
     }
-    if (muteKey || muteRefused) return false
-    for (const key of MUTE_KEYS) {
-      if (key === noteKey) continue
-      try {
-        if (globalShortcut.register(key, pressMuteKey)) { muteKey = key; break }
-      } catch {
-        // try the next one
-      }
-    }
-    if (!muteKey) {
+    if (held) muteKey = wanted
+    else {
       muteRefused = true
-      void log('mute: no shortcut could be registered; the Mute button still works')
+      void log(`mute: ${keyLabel(wanted)} was refused; the Mute button still works`)
     }
     return true
   }
   function pressMuteKey() {
     if (muteWanted()) toRecorder({ type: 'mute' })
   }
-  const muteKeyStatus = () => ({
+  // What Settings shows: the choice, the keys of each, and whether this recording holds them.
+  const muteKeyStatus = (extra) => ({
+    choice: muteChoice,
+    usual: keyLabel(MUTE_KEYS[0]),
+    other: keyLabel(MUTE_KEYS[1]),
     held: Boolean(muteKey),
     key: muteKey || '',
     label: keyLabel(muteKey),
     refused: muteRefused,
-    usual: keyLabel(MUTE_KEYS[0]),
-    fallback: keyLabel(MUTE_KEYS[1]),
+    chosen: keyLabel(chosenMuteKey()),
+    mac: IS_MAC,
+    ...extra,
   })
-  options.handle('mute:shortcut', (event) => (isRecorderFrame(event.senderFrame) ? muteKeyStatus() : null))
+  function announceMuteKey() {
+    toRecorder({ type: 'mute-key', ...muteKeyStatus() })
+    buildMenus()
+    broadcast()
+  }
+  // request: nothing (read), or { set: 'usual' | 'other' | 'off' }.
+  options.handle('mute:shortcut', (event, request) => {
+    if (!isRecorderFrame(event.senderFrame)) return null
+    if (!request || request.set === undefined) return muteKeyStatus({ ok: true })
+    if (!MUTE_CHOICES.includes(request.set)) return muteKeyStatus({ ok: false, reason: 'invalid' })
+    muteChoice = request.set
+    try {
+      fs.writeFileSync(muteChoiceFile(), JSON.stringify({ shortcut: muteChoice }))
+    } catch (e) {
+      void log(`mute: shortcut choice not saved (${(e && e.message) || e})`)
+    }
+    // During a call recording the new keys are asked for at once.
+    releaseMuteKey()
+    syncMuteKey()
+    announceMuteKey()
+    return muteKeyStatus({ ok: true })
+  })
 
   // ---------------------------------------------------------------- notes: list and links
   ipcMain.on('shell:note-snapshot', (event, rows) => {
@@ -746,6 +795,7 @@ function createShell(options) {
     if (app.isPackaged) { try { app.setAsDefaultProtocolClient(LINK_SCHEME) } catch { /* links are a convenience */ } }
     app.on('before-quit', () => { quitting = true; syncBar() })
     noteChoice = readNoteChoice()
+    muteChoice = readMuteChoice()
     // The person's own shortcut may have been taken by another app since: the default then.
     if (!claimNoteKey(noteChoice) && noteChoice !== 'default') claimNoteKey('default')
     if (!noteKey && noteChoice !== 'off') void log('note: no shortcut could be registered; New Note is in the menus')

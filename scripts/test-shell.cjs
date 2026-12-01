@@ -193,18 +193,37 @@ app.whenReady().then(async () => {
   await nothingMoves('muting before Start', readyControls, () => run(popover, `document.getElementById('mute-ready').click(); true`), () => shell.state().mute.muted === true)
   await until('the popover to say so', async () => (await text(popover, 'mute-ready')) === 'Unmute my microphone' && /starts muted/.test(await text(popover, 'mute-ready-note')))
   await nothingMoves('unmuting before Start', readyControls, () => run(popover, `document.getElementById('mute-ready').click(); true`), () => shell.state().mute.muted === false)
-  // Another app holds the usual shortcut: the second one is used.
+  // The mute shortcut is chosen in Settings: the usual keys, the other keys, or Off. Nothing
+  // switches by itself: with the usual keys held elsewhere, the app does not take the others.
   const { globalShortcut } = require('electron')
-  const [usualKey, fallbackKey] = shell.MUTE_KEYS
+  const [usualKey, otherKey] = shell.MUTE_KEYS
+  const choose = async (value) => {
+    await run(main, `(() => { const s = document.getElementById('mute-key-choice'); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change')); return true })()`)
+    await until(`the shortcut "${value}" to be chosen`, () => shell.muteKeyStatus().choice === value)
+  }
+  assert.equal(shell.muteKeyStatus().choice, 'usual', 'the usual keys by default')
+  assert.deepEqual(await run(main, `[...document.getElementById('mute-key-choice').options].map((o) => o.value)`), ['usual', 'other', 'off'])
+  assert.equal(await run(main, `document.getElementById('mute-key-choice').options[0].textContent`), require('../shell.js').keyLabel(usualKey))
+  assert.equal(await run(main, `!document.getElementById('mute-key-note').classList.contains('hidden')`), process.platform === 'darwin', 'the sentence about other apps taking the keys is shown on macOS')
   const heldByOther = globalShortcut.register(usualKey, () => {})
   await run(popover, `window.surface.command({ type: 'title', title: 'Shell mute meeting' }); window.surface.command({ type: 'start' }); true`)
   await until('the call recording to start', () => shell.state().recording === true && shell.state().mute.available === true)
   await until('the shortcut to be asked for', () => shell.muteKeyStatus().held || shell.muteKeyStatus().refused)
-  const muteStatus = shell.muteKeyStatus()
-  if (muteStatus.held) assert.equal(shell.muteKey(), heldByOther ? fallbackKey : usualKey, 'the first shortcut the system gives')
-  else assert.equal(muteStatus.refused, true)
-  await until('Settings to name the shortcut', async () => (await text(main, 'mute-key-now')) === (muteStatus.held ? muteStatus.label : 'None'))
+  assert.notEqual(shell.muteKey(), otherKey, 'never the other keys unless they are chosen')
+  if (!shell.muteKeyStatus().held) {
+    // Windows says when the chosen keys are refused, in words.
+    assert.equal(shell.muteKeyStatus().refused, true)
+    await until('Settings to say the keys are taken', async () => /is in use by another app\. Choose the other shortcut\./.test(await text(main, 'mute-key-status')))
+  }
   if (heldByOther) globalShortcut.unregister(usualKey)
+  await choose('other')
+  await until('the other keys, at once, during the call', () => shell.muteKey() === otherKey || shell.muteKeyStatus().refused)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'mute-shortcut.json'), 'utf8')).shortcut, 'other', 'the choice is kept')
+  await choose('off')
+  assert.equal(shell.muteKey(), null, 'Off holds no keys')
+  await until('Settings to say Off', async () => /^Off\./.test(await text(main, 'mute-key-status')))
+  await choose('usual')
+  await until('the usual keys again', () => shell.muteKey() === usualKey || shell.muteKeyStatus().refused)
   main.hide()
   await until('the bar for the call', () => shell.windows().bar && shell.windows().bar.isVisible())
   const callBar = shell.windows().bar
@@ -236,6 +255,35 @@ app.whenReady().then(async () => {
   await until('the bar to fit its page', () => fitted(callBar))
   await nothingMoves('unmuting from the popover', callControls, () => run(popover, `document.getElementById('mute').click(); true`), () => shell.state().mute.muted === false)
   await until('the bar to offer Mute again', async () => (await text(callBar, 'mute')) === 'Mute' && (await text(callBar, 'name')) === 'Shell mute meeting')
+  // Unmuted, the meeting's title is beside the clock: whole, or cut with an ellipsis while a few
+  // letters show, and left out only when there is no room for that.
+  for (const width of [360, 320, 290, barWidth]) {
+    callBar.setResizable(true)
+    callBar.setSize(width, barHeight)
+    callBar.setResizable(false)
+    await sleep(1300)
+    const name = await run(callBar, `(() => { const n = document.getElementById('name'); return { text: n.textContent, width: n.clientWidth } })()`)
+    if (name.width >= 40) assert.equal(name.text, 'Shell mute meeting', `the title is shown at ${width}px (${name.width}px for it)`)
+    else assert.equal(name.text, '', `no lone letters at ${width}px`)
+  }
+  await until('the title at the bar\'s own width', async () => (await text(callBar, 'name')) === 'Shell mute meeting')
+  // The popover opened over the bar: the bar steps aside (hidden, not moved) and comes back
+  // where it was when the popover closes. The two never cover each other.
+  if (popover.isVisible()) shell.togglePopover()
+  await until('the popover to close', () => !popover.isVisible())
+  const barWas = callBar.getBounds()
+  const popAt = popover.getBounds()
+  callBar.setPosition(popAt.x, popAt.y)
+  const barMoved = callBar.getBounds()
+  shell.togglePopover()
+  await until('the popover to open', () => popover.isVisible())
+  const cover = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+  await until('the bar to step aside', () => !callBar.isVisible() || !cover(callBar.getBounds(), popover.getBounds()))
+  assert.deepEqual(callBar.getBounds(), barMoved, 'the bar is not moved, only hidden')
+  shell.togglePopover()
+  await until('the bar to come back when the popover closes', () => !popover.isVisible() && callBar.isVisible())
+  assert.deepEqual(callBar.getBounds(), barMoved, 'it comes back where it was')
+  callBar.setPosition(barWas.x, barWas.y)
   await nothingMoves('muting with the shortcut', callControls, () => shell.pressMuteKey(), () => shell.state().mute.muted === true)
   await nothingMoves('unmuting with the shortcut', callControls, () => shell.pressMuteKey(), () => shell.state().mute.muted === false)
   step('an Online call is muted and unmuted from the bar, the popover and the shortcut, every surface says so, and no control moves')

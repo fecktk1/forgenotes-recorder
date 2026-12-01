@@ -179,6 +179,31 @@
     return closeSpans(meta.micMutedSpans, recordingEndMs(meta, files))
   }
 
+  // Muted milliseconds in kept stretches, closed at endMs.
+  function mutedMsOf(spans, endMs) {
+    return closeSpans(spans, endMs).reduce((sum, span) => sum + span.end_ms - span.start_ms, 0)
+  }
+
+  // "3 minutes", "1 minute", "45 seconds", "1 hour 5 minutes": a length in words.
+  function lengthInWords(ms) {
+    const seconds = Math.max(0, Math.round(ms / 1000))
+    if (seconds < 60) return `${seconds} second${seconds === 1 ? '' : 's'}`
+    const minutes = Math.round(seconds / 60)
+    if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'}`
+    const hours = Math.floor(minutes / 60)
+    const rest = minutes % 60
+    return `${hours} hour${hours === 1 ? '' : 's'}${rest ? ` ${rest} minute${rest === 1 ? '' : 's'}` : ''}`
+  }
+
+  // The first sentence said after Stop about a recording that has no call audio, from its kept
+  // muted stretches: null when it was never muted (the app's own sentence stands). Muted
+  // throughout (to within a quarter of a second), nothing at all was recorded, and that is said plainly.
+  function noCallAudioHead({ mutedMs = 0, lengthMs = 0 } = {}) {
+    if (!(mutedMs > 0)) return null
+    if (mutedMs >= lengthMs - 250) return 'Nothing was recorded: your microphone was muted for the whole recording and there was no call audio.'
+    return `This recording has no call audio, and your microphone was muted for ${lengthInWords(mutedMs)} of it. Only the time it was unmuted was recorded.`
+  }
+
   // ---- what is said about call audio while muted ---------------------------------------
   // Muted with no call audio being recorded, nothing is being recorded: a sentence that says
   // the microphone is, is not true then. These are the apps' own sentences that say so (the
@@ -251,6 +276,9 @@
     createMuteSpans,
     recordingEndMs,
     finalizeMutedSpans,
+    mutedMsOf,
+    lengthInWords,
+    noCallAudioHead,
     MIC_CLAIM,
     withoutMicClaim,
     silenceLevels,

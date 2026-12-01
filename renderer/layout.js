@@ -314,28 +314,32 @@
   }
 
   // ---------------------------------------------------------------- mute shortcut
-  // A shortcut from any app mutes and unmutes the microphone while a call is recorded. main
-  // (shell.js) asks the system for it when such a recording starts and lets it go at Stop; the
-  // usual one may be held by another app, and then the second one is used. Settings says which.
+  // A shortcut from any app mutes and unmutes the microphone while a call is recorded. The
+  // person chooses it in Settings: the usual keys, the other keys, or none. main (shell.js)
+  // asks the system for the chosen keys when such a recording starts and lets them go at Stop,
+  // and never switches to other keys by itself.
   const muteBtn = el('mute-btn')
+  const muteChoice = el('mute-key-choice')
+  const MUTE_REST = 'Mutes or unmutes your microphone from any app during a call.'
   function drawMuteKey(status) {
-    if (!status || !el('mute-key-now')) return
-    const now = el('mute-key-now')
-    const said = el('mute-key-status')
-    if (status.refused) {
-      now.textContent = 'None'
-      said.textContent = `Another app holds ${status.usual} and ${status.fallback}. Use the Mute button.`
-    } else if (status.held) {
-      now.textContent = status.label
-      said.textContent = status.label === status.usual ? 'Mutes or unmutes your microphone from any app.' : `${status.usual} is in use by another app, so this one is used.`
-    } else {
-      now.textContent = status.usual
-      said.textContent = `Works while you record a call. If another app has it, ${status.fallback} is used.`
+    if (!status || !muteChoice) return
+    const options = [['usual', status.usual], ['other', status.other], ['off', 'Off']]
+    if (muteChoice.options.length !== options.length) {
+      muteChoice.replaceChildren(...options.map(([value, label]) => { const o = document.createElement('option'); o.value = value; o.textContent = label; return o }))
     }
+    muteChoice.value = status.choice
+    el('mute-key-status').textContent = status.choice === 'off' ? 'Off. The Mute button still works.'
+      : status.refused ? `${status.chosen} is in use by another app. Choose the other shortcut.`
+        : MUTE_REST
+    // macOS reports keys as given even when another app takes them, so the app cannot tell.
+    el('mute-key-note').classList.toggle('hidden', !status.mac)
     muteBtn.title = status.held ? status.label : ''
   }
-  if (window.desktop && window.desktop.muteShortcut) {
-    Promise.resolve().then(() => window.desktop.muteShortcut()).then(drawMuteKey).catch(() => {})
+  if (muteChoice && window.desktop && window.desktop.muteShortcut) {
+    const askMuteKey = (set) => Promise.resolve().then(() => window.desktop.muteShortcut(set === undefined ? undefined : { set })).then(drawMuteKey)
+      .catch(() => { el('mute-key-status').textContent = 'Could not change the shortcut. Try again.' })
+    muteChoice.addEventListener('change', () => askMuteKey(muteChoice.value))
+    askMuteKey()
   }
   // Mute keeps one width whatever it says (measured once, with each of its words, as soon as
   // it is first shown), so pressing it never moves it from under the pointer.

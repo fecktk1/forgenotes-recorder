@@ -29,15 +29,15 @@
   }
 
   // What the bar says beside the clock: whole words or nothing, never a letter or two. The
-  // first choice that fits is used; a meeting's own title may be cut with an ellipsis while
-  // enough of it shows to be read.
+  // first choice that fits is used. A meeting's own title may be cut with an ellipsis while a
+  // few letters of it show (40 px); narrower than that it is left out, never a lone letter.
   function sayName(choices, { title = false } = {}) {
     const name = el('name')
     name.textContent = choices[0]
     if (!document.body.clientWidth) return // not laid out yet: the next state measures it
     for (const text of [...choices, '']) {
       name.textContent = text
-      if (!text || name.scrollWidth <= name.clientWidth + 1 || (title && name.clientWidth >= 64)) return
+      if (!text || name.scrollWidth <= name.clientWidth + 1 || (title && name.clientWidth >= 40)) return
     }
   }
 

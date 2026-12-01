@@ -4,9 +4,10 @@ This repository ships Windows only. macOS ships separately from `fecktk1/forgeno
 
 ## Version 1.5.0 (not released)
 
-- **Mute my microphone** for Online call recordings: the call audio keeps recording while nothing from your microphone is saved. In the window, the tray popover and the floating bar, one click either way, and Alt+Shift+M from any app during a call recording (Ctrl+Alt+Shift+M when that is taken). Every surface says "Microphone muted. Call audio is still recording." ("Nothing is being recorded." when the call audio could not be captured).
+- **Mute my microphone** for Online call recordings: the call audio keeps recording while nothing from your microphone is saved. In the window, the tray popover and the floating bar, one click either way, and Alt+Shift+M from any app during a call recording. Settings > Microphone chooses Alt+Shift+M, Ctrl+Alt+Shift+M or Off; the app never switches by itself. Every surface says "Microphone muted. Call audio is still recording." ("Nothing is being recorded." when the call audio could not be captured).
 - **Start with my microphone muted** in Settings > Microphone (off by default), for every Online call recording, calendar ones included.
 - In person recordings have no mute (Pause is there for that).
+- The floating bar shows the meeting's title again during an Online call, and steps aside (hidden, not moved) while the popover is open over it. Before Start, the muted line promises call audio only when the device check has it.
 - Muting or unmuting never moves a button: the popover keeps room for the muted sentence during a call, and Mute and Pause keep one width whatever they say. The floating bar is a little wider, and its label is said whole or not at all. While muted with no call audio, no warning says the microphone is being recorded. The sign-in screen never mentions starting muted.
 - The microphone track is disabled, not closed: it records digital silence on the recording's clock, and both tracks start a new segment at each mute and unmute. Stop on silence listens to the call while muted and stands still when muted with no call audio.
 - The muted stretches are kept with the recording (they survive a crash) and sent as `mic_muted_spans` with finalize, `[]` when never muted. No other request changes.
