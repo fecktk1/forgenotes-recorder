@@ -83,8 +83,15 @@ function supported() {
 /// On Windows navigator.gpu is there even where no graphics adapter is offered to it (a
 /// driver Chromium blocks, a virtual machine, Remote Desktop). Asked before anything is
 /// downloaded, so such a machine says "unavailable" instead of fetching the model and failing.
+/// A software (fallback) adapter counts as none: it runs Whisper about ten times slower than
+/// real time, and captions that lag minutes behind are worse than none.
 async function adapterOffered() {
-  try { return Boolean(await navigator.gpu.requestAdapter()) } catch { return false }
+  try {
+    const adapter = await navigator.gpu.requestAdapter()
+    return Boolean(adapter) && !(adapter.info && adapter.info.isFallbackAdapter)
+  } catch {
+    return false
+  }
 }
 
 async function ensureModel() {
@@ -243,8 +250,11 @@ async function tick() {
   if (rms(audio) < SILENCE_RMS) return
 
   state.transcribing = true
+  const generation = state.generation
   try {
     const result = await state.asr(audio)
+    // Stopped (or a new recording started) while this ran: its words belong to no recording.
+    if (!state.running || state.generation !== generation) return
     const addition = String(result?.text || '').trim()
     if (addition) {
       state.text = state.text
@@ -258,6 +268,7 @@ async function tick() {
     }
     state.failures = 0
   } catch (error) {
+    if (!state.running || state.generation !== generation) return
     // A bad chunk is survivable; three in a row means the GPU path is genuinely unwell on
     // this machine, and captions bow out while the recording carries on untouched.
     state.failures += 1

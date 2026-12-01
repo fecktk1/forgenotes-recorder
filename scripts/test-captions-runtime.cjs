@@ -15,7 +15,8 @@
 //     disabled track) and still hear the call; muted with no call audio, nothing is
 //     transcribed at all (silence is not sent to the model);
 //   - Turn off stops them while the recording goes on, and Settings turns them back on for the
-//     recording in hand.
+//     recording in hand;
+//   - words still being worked out when a recording stops never appear in the next one.
 const { app, BrowserWindow, protocol, net } = require('electron')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -73,6 +74,7 @@ export async function pipeline(task, model, options) {
   stub.options = { task, model, device: options && options.device }
   if (stub.load === 'reject') throw new Error('the test refused to load it')
   return async (audio) => {
+    if (stub.delayMs) await new Promise((r) => setTimeout(r, stub.delayMs))
     let peak = 0
     for (let i = 0; i < audio.length; i++) peak = Math.max(peak, Math.abs(audio[i]))
     stub.calls.push({ at: performance.now(), seconds: audio.length / 16000, peak, mic: goertzel(audio, 440), call: goertzel(audio, 1000) })
@@ -157,7 +159,8 @@ app.whenReady().then(async () => {
       return tone(1000)
     }
     window.__gpu = 'present'
-    Object.defineProperty(Navigator.prototype, 'gpu', { configurable: true, get: () => window.__gpu === 'absent' ? undefined : { requestAdapter: async () => (window.__gpu === 'present' ? {} : null) } })
+    const adapters = { present: {}, fallback: { info: { isFallbackAdapter: true } }, 'no-adapter': null }
+    Object.defineProperty(Navigator.prototype, 'gpu', { configurable: true, get: () => window.__gpu === 'absent' ? undefined : { requestAdapter: async () => adapters[window.__gpu] } })
     window.__captionsStub = undefined
     return true
   })()`)
@@ -189,7 +192,7 @@ app.whenReady().then(async () => {
   function recordedWhole(title, meta, { segments, seconds }) {
     for (const track of ['mic', 'system']) {
       const list = meta.segments.filter((s) => s.track === track).sort((a, b) => a.seq - b.seq)
-      assert.equal(list.length, segments, `${title}: ${segments} ${track} segment(s) (${list.length})`)
+      assert.equal(list.length, segments, `${title}: ${segments} ${track} segment(s) (${JSON.stringify(meta.segments)})`)
       const total = list.reduce((sum, s) => sum + s.durationMs, 0)
       assert.ok(total > (seconds - 1.5) * 1000, `${title}: the ${track} track holds about ${seconds} s (${total} ms)`)
       for (let i = 1; i < list.length; i++) {
@@ -200,7 +203,7 @@ app.whenReady().then(async () => {
   }
 
   // ---- 1. no WebGPU: unavailable, said in words; nothing loaded; the recording as always
-  for (const [gpu, what] of [['absent', 'WebGPU absent'], ['no-adapter', 'WebGPU with no adapter']]) {
+  for (const [gpu, what] of [['absent', 'WebGPU absent'], ['no-adapter', 'WebGPU with no adapter'], ['fallback', 'WebGPU with only a software adapter']]) {
     await run(`window.__gpu = ${JSON.stringify(gpu)}; true`)
     await start(what)
     await until(`${what}: the panel`, () => shown('live-panel'))
@@ -287,6 +290,29 @@ app.whenReady().then(async () => {
   await run(`document.getElementById('stop-btn').click(); true`)
   await until('stopped', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
   step('muted with no call audio, nothing is transcribed and no words appear; unmuted, the microphone is captioned')
+
+  // ---- 6. a chunk still being transcribed at Stop: its words go nowhere
+  await run(`window.__noCall = false; window.__captionsStub.delayMs = 6000; true`)
+  await until('the next recording to start unmuted (each starts from the setting)', () => run(`document.getElementById('mute-btn').getAttribute('aria-pressed') === 'false'`))
+  await start('Stopped mid-chunk')
+  await until('listening', async () => (await text('live-state')) === 'listening')
+  const before6 = (await stub()).calls.length
+  await sleep(6000) // the first tick (5 s) has started a 6-second transcription
+  await run(`document.getElementById('stop-btn').click(); true`)
+  await until('stopped', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
+  // Every caption shown from here on (the slow chunk is the next call the stand-in finishes).
+  const slow = `words ${before6 + 1}`
+  await run(`window.__captionsStub.delayMs = 0; window.__shown = []; window.addEventListener('fn-live', (e) => { if (e.detail && e.detail.type === 'text') window.__shown.push(e.detail.text) }); true`)
+  await start('After the stop')
+  await until('listening', async () => (await text('live-state')) === 'listening')
+  await until('the slow chunk to finish', async () => (await stub()).calls.length > before6, 15000)
+  await until('the new recording captioned', async () => (await stub()).calls.length > before6 + 1 && /^words \d+$/.test(await text('live-text')), 15000)
+  const shown6 = await run('window.__shown')
+  assert.equal(shown6.includes(slow), false, `the stopped recording's words ("${slow}") do not appear in the next one (shown: ${JSON.stringify(shown6)})`)
+  assert.ok(shown6.length >= 1)
+  await run(`document.getElementById('stop-btn').click(); true`)
+  await until('stopped', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
+  step('words still being worked out at Stop never appear in the next recording')
 
   console.log(JSON.stringify({ electron: process.versions.electron, platform: process.platform, toneHeard, ok: true }))
   finish(0)
