@@ -110,24 +110,19 @@ async function loadConfig() {
   }
 }
 
-// The window opens at the size the person last left it and, the first time, at 860 x 580:
-// the list of recordings beside the pane. Narrower than 620 the two take turns behind tabs,
-// down to 380 x 520. Sizes are the page's own area (useContentSize), and nothing in the
-// page wraps at any of them (scripts/test-layout.cjs).
-const WINDOW_DEFAULT = { width: 860, height: 580 }
-const WINDOW_MIN = { width: 380, height: 520 }
+// The window's default and smallest size, and the size it opens at (window-size.js). Nothing
+// in the page wraps at any size it allows (scripts/test-layout.cjs).
+const { WINDOW_MIN, openingSize } = require('./window-size')
 const windowStateFile = () => path.join(app.getPath('userData'), 'window-state.json')
 
 function readWindowSize() {
+  let saved = null
   try {
-    const saved = JSON.parse(require('node:fs').readFileSync(windowStateFile(), 'utf8'))
-    const width = Math.round(Number(saved.width))
-    const height = Math.round(Number(saved.height))
-    if (width >= WINDOW_MIN.width && height >= WINDOW_MIN.height && width <= 4000 && height <= 4000) return { width, height }
+    saved = JSON.parse(require('node:fs').readFileSync(windowStateFile(), 'utf8'))
   } catch {
     // first run, or an unreadable file: the default size
   }
-  return { ...WINDOW_DEFAULT }
+  return openingSize(saved)
 }
 
 function rememberWindowSize(window, opening) {

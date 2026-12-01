@@ -1024,10 +1024,18 @@ function setMicTracks(current, enabled) {
 // Call audio is being recorded right now.
 // Before Start: will the next recording have call audio to keep recording? Only with "Record
 // the call audio" on, and not when the device check says the call-audio output is missing.
+// 'checking' while the device check has no answer yet: no claim then.
 function callAudioExpected() {
   if (!$('system').checked) return false
   const row = document.getElementById('pf-output')
-  return !(row && (row.classList.contains('fail') || row.classList.contains('warn')))
+  if (!row || row.classList.contains('checking')) return 'checking'
+  return !(row.classList.contains('fail') || row.classList.contains('warn'))
+}
+
+// Call audio right now: 'live' (being recorded) or 'none'. On Windows it is known before the
+// recording starts (Start waits for the call-audio request), so it is never 'starting'.
+function callAudioState(current) {
+  return callAudioLive(current) ? 'live' : 'none'
 }
 
 function callAudioLive(current) {
@@ -1086,7 +1094,7 @@ function renderMute() {
   // Before Start the sentence belongs beside the record controls, which are there only once
   // someone has signed in or chosen to record without an account: never on the sign-in screen.
   const signedIn = !$('recorder-view').classList.contains('hidden')
-  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioLive(current)) : signedIn ? FnMicMute.armedSentence(callAudioExpected()) : ''
+  const text = !muted ? '' : current ? FnMicMute.mutedSentence(callAudioState(current)) : signedIn ? FnMicMute.armedSentence(callAudioExpected()) : ''
   const state = $('mute-state')
   if (state.textContent !== text) state.textContent = text
   state.classList.toggle('hidden', !text)
@@ -1104,7 +1112,7 @@ function renderMute() {
 // is being recorded (mic-mute.js). Unmuted, they read as they were said.
 const CALL_AUDIO_WORDS = ['status', 'cap-system']
 function mutedWithoutCall() {
-  return Boolean(rec) && Boolean(rec.mute) && rec.mute.muted() && !callAudioLive(rec)
+  return Boolean(rec) && Boolean(rec.mute) && rec.mute.muted() && callAudioState(rec) !== 'live'
 }
 function sayCallAudio(el, words) {
   el.dataset.said = words

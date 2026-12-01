@@ -318,11 +318,56 @@ app.whenReady().then(async () => {
 
   // ---- before Start, the line follows the device check's call-audio state
   const callRow = await run(`document.getElementById('pf-output') ? 'output' : 'system'`)
+  // On macOS, call audio recorded by macOS itself (the path where the check decides).
+  await run(`localStorage.setItem('fn_system_audio_pref', 'auto'); true`)
   await run(`setPreflightRow(${JSON.stringify(callRow)}, 'warn', 'Call audio', 'Not available for this test.'); true`)
   assert.equal(await text('mute-state'), 'Your microphone starts muted. Nothing is recorded until you unmute.', 'no promise of call audio the device check says is missing')
   await run(`setPreflightRow(${JSON.stringify(callRow)}, 'ok', 'Call audio', 'Available for this test.'); true`)
-  assert.equal(await text('mute-state'), await run('FnMicMute.armedSentence(callAudioExpected())'))
-  step('before Start, the muted line promises call audio only when the device check has it')
+  // Can this setup carry call audio at all? (The macOS app away from a Mac has no macOS path.)
+  const canCarry = await run('callAudioExpected() === true')
+  if (canCarry) {
+    assert.equal(await text('mute-state'), 'Your microphone starts muted. Call audio still records.', 'call audio is promised once the check has it')
+    // The check still running: no claim about call audio either way.
+    await run(`setPreflightRow(${JSON.stringify(callRow)}, 'checking', 'Call audio', 'Checking…'); true`)
+    assert.equal(await text('mute-state'), 'Your microphone starts muted.', 'no claim while the call-audio check is running')
+    await run(`setPreflightRow(${JSON.stringify(callRow)}, 'ok', 'Call audio', 'Available for this test.'); true`)
+    step('before Start, the muted line promises call audio only when the device check has it, and nothing while it is checking')
+  } else {
+    console.log('  ..  this setup has no call-audio path here, so the check-pending sentence is left to a run on its own system')
+  }
+  const nativePath = await run(`typeof systemAudioChoice === 'function' && systemAudioChoice().path === 'native'`)
+  await run(`localStorage.setItem('fn_system_audio_pref', 'blackhole'); true`)
+
+  // ---- after Start, call audio still starting (macOS asks for it after the microphone is
+  // already recording): "Microphone muted." only, until it settles either way.
+  if (nativePath) {
+    await run(`(() => {
+      localStorage.setItem('fn_system_audio_pref', 'auto')
+      localStorage.setItem('fn_native_audio_asked', '1')
+      window.__releaseCall = null
+      // macOS holds the request: it answers only when the test says so.
+      navigator.mediaDevices.getDisplayMedia = () => new Promise((resolve) => {
+        window.__releaseCall = () => {
+          const ctx = new AudioContext({ sampleRate: 48000 })
+          const tone = ctx.createOscillator(); const out = ctx.createMediaStreamDestination()
+          tone.connect(out); tone.start(); resolve(out.stream)
+        }
+      })
+      return true
+    })()`)
+    await run(`document.getElementById('start-btn').click(); true`)
+    await until('a recording waiting for call audio', () => run(`Boolean(rec && rec.mic) && rec.systemOpening === true && rec.mute.muted()`))
+    await sleep(600)
+    assert.equal(await text('mute-state'), 'Microphone muted.', 'no claim about call audio while it is starting')
+    assert.doesNotMatch(await run('document.body.innerText'), /Nothing is being recorded|Call audio is still recording/)
+    await run('window.__releaseCall(); true')
+    await until('call audio to settle', () => run('!rec.systemOpening'), 15000)
+    await until('the whole sentence', async () => /^Microphone muted\. (Call audio is still recording|Nothing is being recorded)\.$/.test(await text('mute-state')))
+    await run(`document.getElementById('stop-btn').click(); true`)
+    await until('the waiting recording to stop', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
+    await run(`localStorage.setItem('fn_system_audio_pref', 'blackhole'); true`)
+    step('after Start, while call audio is starting, the window says only "Microphone muted."')
+  }
 
   // ---- the sentence before Start belongs beside the record controls, never the sign-in screen
   await run(`document.getElementById('settings-open').click(); document.getElementById('signout-btn').click(); true`)

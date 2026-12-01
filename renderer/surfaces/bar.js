@@ -66,6 +66,7 @@
     const hasCaptions = Boolean(captions && captions.on)
     el('captions').classList.toggle('hidden', !hasCaptions)
     el('captions').classList.toggle('on', showCaptions)
+    steady(el('captions'), [['Captions', false], ['Captions', true]])
 
     // One thing under the bar at a time: a question first, then the microphone muted, then
     // a warning, then captions.
@@ -92,8 +93,28 @@
     else sayName([state.title || ''], { title: true })
   }
 
+  // The width the bar needs: every control beside the name, and room for a title such as
+  // "Untitled meeting" (or "Microphone muted") whole. shell.js keeps 440 as the least.
+  const TITLE_ROOM = ['Untitled meeting', 'Microphone muted']
+  function neededWidth() {
+    const bar = el('bar')
+    const name = el('name')
+    if (!document.body.clientWidth) return 0
+    const said = name.textContent
+    name.style.flex = 'none'
+    let room = 0
+    for (const words of TITLE_ROOM) {
+      name.textContent = words
+      room = Math.max(room, name.scrollWidth, name.getBoundingClientRect().width)
+    }
+    name.style.flex = ''
+    name.textContent = said
+    const others = bar.scrollWidth - name.getBoundingClientRect().width
+    return Math.ceil(others + room + 2)
+  }
+
   let last = null
-  const fit = () => api.size(Math.ceil(document.body.getBoundingClientRect().height))
+  const fit = () => api.size(Math.ceil(document.body.getBoundingClientRect().height), neededWidth())
   const draw = (state) => { if (state) { last = state; render(state); fit() } }
   el('captions').onclick = () => { showCaptions = !showCaptions; draw(last) }
   el('pause').onclick = () => api.command({ type: 'pause' })

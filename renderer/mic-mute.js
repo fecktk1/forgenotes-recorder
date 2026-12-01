@@ -35,6 +35,8 @@
   // An Online call recording without call audio (it could not be captured): muted, nothing
   // at all is being recorded.
   const MUTED_NOTHING = 'Microphone muted. Nothing is being recorded.'
+  // Call audio asked for and not settled yet (macOS, the first seconds after Start): no claim.
+  const MUTED_STARTING = 'Microphone muted.'
 
   // A sample this small is a digital zero: the Opus decoder gives back values around 1e-34
   // for input that was all zeros, and anything under 1e-20 is hundreds of dB below the
@@ -60,14 +62,19 @@
     } catch { /* storage blocked: the choice applies until the app closes */ }
   }
 
-  // What the window, the floating bar, the popover and the tray say while muted.
+  // What the window, the floating bar, the popover and the tray say while muted. callAudio:
+  // true or 'live' (being recorded), 'starting' (asked for, no answer yet: no claim either
+  // way), anything else (none).
   function mutedSentence(callAudio) {
-    return callAudio ? MUTED_CALL : MUTED_NOTHING
+    if (callAudio === 'starting') return MUTED_STARTING
+    return callAudio === true || callAudio === 'live' ? MUTED_CALL : MUTED_NOTHING
   }
 
-  // Said before Start when the next recording will begin muted.
+  // Said before Start when the next recording will begin muted. callAudio: true (the device
+  // check has it), 'checking' (no answer yet: no claim), anything else (none).
   function armedSentence(callAudio) {
-    return callAudio
+    if (callAudio === 'checking') return 'Your microphone starts muted.'
+    return callAudio === true
       ? 'Your microphone starts muted. Call audio still records.'
       : 'Your microphone starts muted. Nothing is recorded until you unmute.'
   }
@@ -265,6 +272,7 @@
     START_MUTED_KEY,
     MUTED_CALL,
     MUTED_NOTHING,
+    MUTED_STARTING,
     DIGITAL_ZERO,
     canMute,
     readStartMuted,

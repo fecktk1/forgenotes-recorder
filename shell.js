@@ -73,6 +73,9 @@ function cleanMeetingList(value) {
   return list
 }
 const STOP_FOR_QUIT_MS = 20000
+// The floating bar's width, and the most it may ask for (bar.js asks for room for a title).
+const BAR_WIDTH = 440
+const BAR_WIDTH_MAX = 640
 // The quick note shortcut: the first of these the system lets the app have. Another app
 // may already hold one (a shortcut belongs to whoever asked first).
 const NOTE_KEYS = IS_MAC ? ['Control+Alt+N', 'Control+Alt+Command+N'] : ['Alt+Shift+N', 'Control+Alt+Shift+N']
@@ -307,9 +310,10 @@ function createShell(options) {
     const wanted = Boolean(state.recording) && !inFront && !quitting && !popoverOverBar()
     if (!wanted) { if (alive(bar) && bar.isVisible()) bar.hide(); return }
     if (!alive(bar)) {
-      // Wide enough for the clock, the name and every button at once (Captions, Mute or Unmute,
-      // Pause or Resume, Stop): the name is said whole or not at all (bar.js).
-      bar = surfaceWindow('bar.html', { mac: 'hud', win: 'plain' }, { width: 440, height: 44, focusable: !IS_MAC })
+      // Wide enough for the clock, the name and every button (Mute or Unmute, Pause or Resume,
+      // Stop). With Captions as well, bar.js asks for more, so that a title such as "Untitled
+      // meeting" still shows whole (see surface:size).
+      bar = surfaceWindow('bar.html', { mac: 'hud', win: 'plain' }, { width: BAR_WIDTH, height: 44, focusable: !IS_MAC })
       barPlaced = false
       bar.setAlwaysOnTop(true, 'floating')
       if (IS_MAC) bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -608,11 +612,24 @@ function createShell(options) {
     const height = Math.max(44, Math.min(640, Math.round(Number(size && size.height) || 0)))
     if (!window || !height) return
     const [width, current] = window.getSize()
-    if (current === height) return
+    // The bar's width follows what it asks for, only when that changes (Captions coming or
+    // going), never on mute or pause: those keep every control's size (bar.js).
+    let wanted = width
+    if (window === bar && Number(size && size.width) > 0) {
+      const asked = Math.max(BAR_WIDTH, Math.min(BAR_WIDTH_MAX, Math.ceil(Number(size.width))))
+      if (asked !== bar.__askedWidth) { bar.__askedWidth = asked; wanted = asked }
+    }
+    if (current === height && wanted === width) return
     // A window that cannot be resized by hand will not shrink from code either on Windows.
     window.setResizable(true)
-    window.setSize(width, height, false)
+    window.setSize(wanted, height, false)
     window.setResizable(false)
+    if (window === bar && wanted !== width) {
+      // Kept on the screen it is on.
+      const at = bar.getBounds()
+      const area = screen.getDisplayMatching(at).workArea
+      if (at.x + at.width > area.x + area.width) bar.setPosition(Math.max(area.x, area.x + area.width - at.width), at.y, false)
+    }
     if (window === popover) placePopover()
   })
 
@@ -841,6 +858,7 @@ function createShell(options) {
     // For tests.
     state: () => state,
     windows: () => ({ popover: alive(popover) ? popover : null, bar: alive(bar) ? bar : null, note: alive(note) ? note : null }),
+    BAR_WIDTH,
     togglePopover,
     showNote,
     notes: () => notes().list(),
