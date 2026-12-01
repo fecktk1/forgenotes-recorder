@@ -625,10 +625,14 @@ function createShell(options) {
     window.setSize(wanted, height, false)
     window.setResizable(false)
     if (window === bar && wanted !== width) {
-      // Kept on the screen it is on.
+      // Mute, Pause and Stop sit at the bar's right end: the bar grows and shrinks on its left,
+      // so they stay where they are on the screen. Only a bar that would leave the screen is
+      // moved back onto it.
       const at = bar.getBounds()
       const area = screen.getDisplayMatching(at).workArea
-      if (at.x + at.width > area.x + area.width) bar.setPosition(Math.max(area.x, area.x + area.width - at.width), at.y, false)
+      let x = at.x - (wanted - width)
+      x = Math.max(area.x, Math.min(x, area.x + area.width - at.width))
+      if (x !== at.x) bar.setPosition(x, at.y, false)
     }
     if (window === popover) placePopover()
   })

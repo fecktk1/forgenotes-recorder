@@ -307,7 +307,23 @@ app.whenReady().then(async () => {
       }
     }
   }
-  await until('the bar back to its usual width with captions off', () => callBar.getSize()[0] === shell.BAR_WIDTH)
+  // The bar keeps room for the Captions button whether or not it is there, and grows or
+  // shrinks on its left: at the left edge, the middle and the right edge of the screen, the
+  // Captions button coming and going, and captions opening and closing under the bar, move
+  // neither Mute, Pause nor Stop.
+  const display = require('electron').screen.getDisplayMatching(callBar.getBounds()).workArea
+  const placed = callBar.getBounds()
+  const fixedControls = [[callBar, 'mute'], [callBar, 'pause'], [callBar, 'stop']]
+  const captionsOpen = () => run(callBar, `document.getElementById('captions').classList.contains('on')`)
+  for (const [where, x] of [['left edge', display.x], ['middle', Math.round(display.x + (display.width - placed.width) / 2)], ['right edge', display.x + display.width - placed.width]]) {
+    callBar.setPosition(x, placed.y)
+    await sleep(300)
+    await nothingMoves(`the Captions button coming, bar at the ${where}`, fixedControls, () => captionsOn(true), () => shown(callBar, 'captions'))
+    await nothingMoves(`captions opening under the bar, at the ${where}`, fixedControls, () => run(callBar, `document.getElementById('captions').click(); true`), captionsOpen)
+    await nothingMoves(`captions closing, at the ${where}`, fixedControls, () => run(callBar, `document.getElementById('captions').click(); true`), async () => !(await captionsOpen()))
+    await nothingMoves(`the Captions button going, bar at the ${where}`, fixedControls, () => captionsOn(false), async () => !(await shown(callBar, 'captions')))
+  }
+  callBar.setPosition(placed.x, placed.y)
   // The popover opened over the bar: the bar steps aside (hidden, not moved) and comes back
   // where it was when the popover closes. The two never cover each other.
   if (popover.isVisible()) shell.togglePopover()
