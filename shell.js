@@ -9,6 +9,8 @@
 //   - the application and tray menus, with Check for Updates;
 //   - a quick note: a shortcut that works from any app opens a small panel, Enter keeps
 //     the note on this computer (notes-outbox.js) and the recorder page uploads it;
+//   - a shortcut that mutes and unmutes the microphone from any app, held only while an
+//     Online call is being recorded;
 //   - closing the window hides it, so a recording is never ended by a stray click.
 // The popover and the bar are separate pages with their own tiny preload
 // (preload-surface.js). They are shown the recorder's state and can ask for a handful of
@@ -25,7 +27,7 @@ const IS_MAC = process.platform === 'darwin'
 const SURFACE_DIR = path.join(__dirname, 'renderer', 'surfaces')
 const STORE_PAGE = 'ms-windows-store://pdp/?productid=9P45688V8XJJ' // ForgeNotes in the Microsoft Store
 // What a surface may ask for. Anything else is dropped.
-const TO_RECORDER = new Set(['start', 'stop', 'pause', 'mode', 'keep', 'captions', 'title'])
+const TO_RECORDER = new Set(['start', 'stop', 'pause', 'mute', 'mode', 'keep', 'captions', 'title'])
 const TO_SHELL = new Set(['recordings', 'settings', 'open', 'updates', 'hide', 'quit', 'new-note', 'note', 'open-note'])
 // Links other things on this computer can open: forgenotes-recorder://note/new (the quick
 // note panel) and forgenotes-recorder://note/<id> (that note, in the browser). The macOS
@@ -74,6 +76,10 @@ const STOP_FOR_QUIT_MS = 20000
 // The quick note shortcut: the first of these the system lets the app have. Another app
 // may already hold one (a shortcut belongs to whoever asked first).
 const NOTE_KEYS = IS_MAC ? ['Control+Alt+N', 'Control+Alt+Command+N'] : ['Alt+Shift+N', 'Control+Alt+Shift+N']
+// The mute shortcut: the first of these the system lets the app have. Held only while an
+// Online call is being recorded (an In person recording has nothing to mute), so the keys
+// are free for other apps the rest of the time.
+const MUTE_KEYS = IS_MAC ? ['Control+Alt+M', 'Control+Alt+Command+M'] : ['Alt+Shift+M', 'Control+Alt+Shift+M']
 const NOTE_SEND_MS = 45000 // how long one upload may take before it is tried again
 const NOTE_RETRY_MS = 60000
 
@@ -146,6 +152,9 @@ function createShell(options) {
   const notes = () => outbox || (outbox = createOutbox(path.join(app.getPath('userData'), 'notes-outbox.json')))
   let quitting = false
   let state = { signedIn: false, recording: false, paused: false, timer: '00:00', recent: [], count: 0 }
+  let muteKey = null // the mute shortcut the system gave the app for this recording, or null
+  let muteRefused = false // this recording asked for one and every key was taken
+  let menuShape = '' // what the menus were last built for
 
   const mainWindow = () => { const w = getMainWindow(); return w && !w.isDestroyed() ? w : null }
   const alive = (w) => Boolean(w) && !w.isDestroyed()
@@ -231,7 +240,7 @@ function createShell(options) {
     if (typeof options.meetings !== 'function') return []
     try { return cleanMeetingList(options.meetings()) } catch { return [] }
   }
-  const shared = () => ({ ...state, notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) }, meetings: state.signedIn ? meetings() : [] })
+  const shared = () => ({ ...state, muteKey: keyLabel(muteKey), notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) }, meetings: state.signedIn ? meetings() : [] })
   function broadcast() {
     const next = shared()
     for (const w of surfaces()) w.webContents.send('surface:state', next)
@@ -373,6 +382,46 @@ function createShell(options) {
     return noteKeyStatus({ ok: true })
   })
 
+  // ---------------------------------------------------------------- mute shortcut
+  // Asked for when an Online call recording starts (state.mute.available), let go at Stop.
+  // Returns true when what Settings shows has changed.
+  const muteWanted = () => Boolean(state.recording) && Boolean(state.mute && state.mute.available) && !quitting
+  function syncMuteKey() {
+    if (!muteWanted()) {
+      const changed = Boolean(muteKey) || muteRefused
+      if (muteKey) { try { globalShortcut.unregister(muteKey) } catch { /* already gone */ } }
+      muteKey = null
+      muteRefused = false
+      return changed
+    }
+    if (muteKey || muteRefused) return false
+    for (const key of MUTE_KEYS) {
+      if (key === noteKey) continue
+      try {
+        if (globalShortcut.register(key, pressMuteKey)) { muteKey = key; break }
+      } catch {
+        // try the next one
+      }
+    }
+    if (!muteKey) {
+      muteRefused = true
+      void log('mute: no shortcut could be registered; the Mute button still works')
+    }
+    return true
+  }
+  function pressMuteKey() {
+    if (muteWanted()) toRecorder({ type: 'mute' })
+  }
+  const muteKeyStatus = () => ({
+    held: Boolean(muteKey),
+    key: muteKey || '',
+    label: keyLabel(muteKey),
+    refused: muteRefused,
+    usual: keyLabel(MUTE_KEYS[0]),
+    fallback: keyLabel(MUTE_KEYS[1]),
+  })
+  options.handle('mute:shortcut', (event) => (isRecorderFrame(event.senderFrame) ? muteKeyStatus() : null))
+
   // ---------------------------------------------------------------- notes: list and links
   ipcMain.on('shell:note-snapshot', (event, rows) => {
     if (!isRecorderFrame(event.senderFrame)) return
@@ -485,11 +534,16 @@ function createShell(options) {
     if (text.length > 20000) return
     const wasRecording = state.recording
     state = JSON.parse(text)
+    const muted = Boolean(state.recording && state.mute && state.mute.muted)
     if (tray) {
-      if (IS_MAC) tray.setTitle(state.recording ? ` ${state.timer}` : '', { fontType: 'monospacedDigit' })
-      tray.setToolTip(state.recording ? `ForgeNotes: ${state.paused ? 'paused at' : 'recording'} ${state.timer}` : 'ForgeNotes')
+      if (IS_MAC) tray.setTitle(state.recording ? ` ${state.timer}${muted ? ' Muted' : ''}` : '', { fontType: 'monospacedDigit' })
+      const said = muted && state.mute.text ? ` ${state.mute.text}` : ''
+      tray.setToolTip(state.recording ? `ForgeNotes: ${state.paused ? 'paused at' : 'recording'} ${state.timer}.${said}` : 'ForgeNotes')
     }
-    if (wasRecording !== Boolean(state.recording)) { buildMenus(); if (state.recording) barPlaced = false }
+    if (wasRecording !== Boolean(state.recording) && state.recording) barPlaced = false
+    if (syncMuteKey()) toRecorder({ type: 'mute-key', ...muteKeyStatus() })
+    const shape = JSON.stringify([Boolean(state.recording), Boolean(state.paused), Boolean(state.mute && state.mute.available), muted, muteKey])
+    if (shape !== menuShape) buildMenus()
     broadcast()
     syncBar()
     sendNotes()
@@ -631,10 +685,17 @@ function createShell(options) {
   // ---------------------------------------------------------------- menus
   function buildMenus() {
     const recording = Boolean(state.recording)
+    const muted = Boolean(recording && state.mute && state.mute.muted)
+    menuShape = JSON.stringify([recording, Boolean(state.paused), Boolean(state.mute && state.mute.available), muted, muteKey])
+    // The mute shortcut is the system-wide one: shown here, not registered a second time.
+    const mute = recording && state.mute && state.mute.available
+      ? [{ label: muted ? 'Unmute Microphone' : 'Mute Microphone', ...(muteKey ? { accelerator: muteKey, registerAccelerator: false } : {}), click: () => toRecorder({ type: 'mute' }) }]
+      : []
     const record = recording
       ? [
         { label: 'Stop and Save', click: () => toRecorder({ type: 'stop' }) },
         { label: state.paused ? 'Resume' : 'Pause', click: () => toRecorder({ type: 'pause' }) },
+        ...mute,
       ]
       : [{ label: 'New Recording', accelerator: 'CmdOrCtrl+N', click: () => showMain({ type: 'recordings' }) }]
     // The shortcut is the system-wide one: shown here, not registered a second time.
@@ -736,6 +797,10 @@ function createShell(options) {
     // Tests replace what opens a web page, so nothing leaves the test.
     setOpener: (fn) => { openExternal = fn },
     noteKey: () => noteKey,
+    muteKey: () => muteKey,
+    muteKeyStatus,
+    pressMuteKey,
+    MUTE_KEYS,
     trayMenu: () => (tray && tray.__menu) || null,
   }
   // Development and tests only: a way to reach the shell from a script that started main.js.

@@ -13,9 +13,19 @@
 
   function render(state) {
     if (!state) return
+    // Mute my microphone: offered for an Online call; while on, it is said in the bar and,
+    // in full, under it.
+    const mute = state.mute || {}
+    const muted = Boolean(mute.available && mute.muted)
     el('bar').classList.toggle('paused', Boolean(state.paused))
+    el('bar').classList.toggle('muted', muted)
     el('timer').textContent = state.timer
-    el('name').textContent = state.paused ? 'Paused' : state.title || ''
+    el('name').textContent = state.paused ? 'Paused' : muted ? 'Microphone muted' : state.title || ''
+    el('mute').classList.toggle('hidden', !mute.available)
+    el('mute').classList.toggle('on', muted)
+    el('mute').textContent = muted ? 'Unmute' : 'Mute'
+    el('mute').setAttribute('aria-pressed', String(muted))
+    el('mute').title = `${muted ? 'Unmute' : 'Mute'} microphone${state.muteKey ? ` (${state.muteKey})` : ''}`
     el('pause').textContent = state.paused ? 'Resume' : 'Pause'
     const loud = state.paused ? 0 : Math.max((state.levels && state.levels.mic) || 0, (state.levels && state.levels.system) || 0)
     history.push(loud); history.shift()
@@ -26,7 +36,8 @@
     el('captions').classList.toggle('hidden', !hasCaptions)
     el('captions').classList.toggle('on', showCaptions)
 
-    // One thing under the bar at a time: a question first, then a warning, then captions.
+    // One thing under the bar at a time: a question first, then the microphone muted, then
+    // a warning, then captions.
     const drawer = el('drawer')
     drawer.replaceChildren()
     if (state.question) {
@@ -35,6 +46,8 @@
       keep.type = 'button'; keep.className = 'b gold'; keep.textContent = 'Keep recording'
       keep.onclick = () => api.command({ type: 'keep' })
       drawer.append(document.createElement('br'), keep)
+    } else if (muted && mute.text) {
+      drawer.append(mute.text)
     } else if (state.callAudio && state.callAudio.bad) {
       drawer.append(state.callAudio.text)
     } else if (hasCaptions && showCaptions) {
@@ -49,6 +62,7 @@
   const draw = (state) => { if (state) { last = state; render(state); fit() } }
   el('captions').onclick = () => { showCaptions = !showCaptions; draw(last) }
   el('pause').onclick = () => api.command({ type: 'pause' })
+  el('mute').onclick = () => api.command({ type: 'mute' })
   el('stop').onclick = () => api.command({ type: 'stop' })
   el('bar').addEventListener('dblclick', () => api.command({ type: 'recordings' }))
 

@@ -111,7 +111,14 @@ app.whenReady().then(async () => {
   assert.equal(await text(popover, 'title'), 'Shell test meeting')
   await until('the popover clock to run', async () => /^\d\d:\d\d$/.test(await text(popover, 'timer')) && (await text(popover, 'timer')) !== '00:00')
   await until('the popover to fit its shorter page', () => fitted(popover))
-  step('a surface starts a recording; an unknown command is ignored; the popover follows')
+  // In person: one microphone and nothing else, so there is nothing to mute.
+  assert.equal(shell.state().mute.available, false)
+  assert.equal(await shown(popover, 'mute'), false, 'no Mute in the popover for an In person recording')
+  assert.equal(shell.muteKey(), null, 'no mute shortcut is held for an In person recording')
+  await run(popover, `window.surface.command({ type: 'mute' }); true`)
+  await sleep(300)
+  assert.equal(await run(main, 'rec.mute.muted()'), false, 'asking to mute an In person recording does nothing')
+  step('a surface starts a recording; an unknown command is ignored; the popover follows; In person has no mute')
 
   // ---- the bar: only while recording, and only when the main window is not in front
   // In front, the recorder window shows everything itself: no bar. Out of sight, the bar.
@@ -156,6 +163,61 @@ app.whenReady().then(async () => {
   assert.equal(saved.length, 1)
   assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'recordings', saved[0], 'meta.json'), 'utf8')).state, 'saved')
   step('stop from the popover saves the recording; the bar goes and the popover lists it')
+
+  // ---- an Online call: mute from the popover, the bar, the menus and the shortcut
+  await run(popover, `window.surface.command({ type: 'mode', mode: 'online' }); true`)
+  await until('the Online call setup', () => shell.state().mode === 'online' && shell.state().mute.available === true)
+  await until('the popover to offer Mute before Start', () => shown(popover, 'mute-ready-block'))
+  await run(popover, `document.getElementById('mute-ready').click(); true`)
+  await until('the next recording to start muted', () => shell.state().mute.muted === true)
+  await until('the popover to say so', async () => (await text(popover, 'mute-ready')) === 'Unmute my microphone' && /starts muted/.test(await text(popover, 'mute-ready-note')))
+  await run(popover, `document.getElementById('mute-ready').click(); true`)
+  await until('one click to undo it', () => shell.state().mute.muted === false)
+  // Another app holds the usual shortcut: the second one is used.
+  const { globalShortcut } = require('electron')
+  const [usualKey, fallbackKey] = shell.MUTE_KEYS
+  const heldByOther = globalShortcut.register(usualKey, () => {})
+  await run(popover, `window.surface.command({ type: 'title', title: 'Shell mute meeting' }); window.surface.command({ type: 'start' }); true`)
+  await until('the call recording to start', () => shell.state().recording === true && shell.state().mute.available === true)
+  await until('the shortcut to be asked for', () => shell.muteKeyStatus().held || shell.muteKeyStatus().refused)
+  const muteStatus = shell.muteKeyStatus()
+  if (muteStatus.held) assert.equal(shell.muteKey(), heldByOther ? fallbackKey : usualKey, 'the first shortcut the system gives')
+  else assert.equal(muteStatus.refused, true)
+  await until('Settings to name the shortcut', async () => (await text(main, 'mute-key-now')) === (muteStatus.held ? muteStatus.label : 'None'))
+  if (heldByOther) globalShortcut.unregister(usualKey)
+  main.hide()
+  await until('the bar for the call', () => shell.windows().bar && shell.windows().bar.isVisible())
+  const callBar = shell.windows().bar
+  await until('the bar to offer Mute', async () => (await shown(callBar, 'mute')) && (await text(callBar, 'mute')) === 'Mute')
+  await run(callBar, `document.getElementById('mute').click(); true`)
+  await until('muted from the bar', () => shell.state().mute.muted === true)
+  const said = shell.state().mute.text
+  assert.match(said, /^Microphone muted\. (Call audio is still recording|Nothing is being recorded)\.$/)
+  await until('the bar to say so', async () => (await text(callBar, 'mute')) === 'Unmute' && (await text(callBar, 'name')) === 'Microphone muted' && (await text(callBar, 'drawer')) === said)
+  await until('the popover to say so', async () => (await text(popover, 'mute')) === 'Unmute microphone' && (await text(popover, 'mute-note')) === said && (await text(popover, 'lv-mic-label')) === 'Microphone muted')
+  assert.equal(await text(main, 'mute-state'), said, 'the window says it in the same words')
+  const menuLabels = (menu) => menu.items.flatMap((item) => [item.label, ...(item.submenu ? menuLabels(item.submenu) : [])])
+  await until('the tray menu to offer Unmute', () => menuLabels(shell.trayMenu()).includes('Unmute Microphone'))
+  await until('the bar to fit its page', () => fitted(callBar))
+  await run(popover, `document.getElementById('mute').click(); true`)
+  await until('unmuted from the popover', () => shell.state().mute.muted === false)
+  await until('the bar to offer Mute again', async () => (await text(callBar, 'mute')) === 'Mute' && (await text(callBar, 'name')) === 'Shell mute meeting')
+  shell.pressMuteKey()
+  await until('muted by the shortcut', () => shell.state().mute.muted === true)
+  shell.pressMuteKey()
+  await until('unmuted by the shortcut', () => shell.state().mute.muted === false)
+  step('an Online call is muted and unmuted from the bar, the popover and the shortcut, and every surface says so')
+  await run(popover, `window.surface.command({ type: 'stop' }); true`)
+  await until('the call recording to stop', () => shell.state().recording === false)
+  await until('the shortcut to be let go', () => shell.muteKey() === null)
+  const callId = fs.readdirSync(path.join(userData, 'recordings')).find((id) => id !== saved[0])
+  await until('the call recording to be saved', () => JSON.parse(fs.readFileSync(path.join(userData, 'recordings', callId, 'meta.json'), 'utf8')).state === 'saved')
+  const callSpans = JSON.parse(fs.readFileSync(path.join(userData, 'recordings', callId, 'meta.json'), 'utf8')).micMutedSpans
+  assert.equal(callSpans.length, 2, 'two muted stretches kept with the recording')
+  for (const span of callSpans) assert.ok(span.end_ms > span.start_ms)
+  await run(popover, `window.surface.command({ type: 'mode', mode: 'room' }); true`)
+  await until('back to In person', () => shell.state().mode === 'room')
+  step('Stop lets the shortcut go, and the muted stretches are kept with the recording')
 
   // ---- a quick note
   const outboxFile = path.join(userData, 'notes-outbox.json')

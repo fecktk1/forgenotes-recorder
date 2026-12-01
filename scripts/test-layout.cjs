@@ -98,7 +98,7 @@ function probe(noScroll) {
     }
     if (!cut) problems.push(`reaches past the window: ${name(el)}`)
   }
-  const oneLine = '.btn, .tab, .mode-option, .field > span, .row .t, .row .m, .group-head, .side-note, .cap, .set .txt b, .set .txt span, .group h3, .settings-title, #mode-hint, #consent-copy, #output-name, .live-title, .time, #now-title, #now-sub, #d-title, .facts, .disclose .k, .disclose .v, #pause-btn, #foot-timer, .checkbox span'
+  const oneLine = '.btn, .tab, .mode-option, .field > span, .row .t, .row .m, .group-head, .side-note, .cap, .set .txt b, .set .txt span, .group h3, .settings-title, #mode-hint, #consent-copy, #output-name, .live-title, .time, #now-title, #now-sub, #d-title, .facts, .disclose .k, .disclose .v, #pause-btn, #foot-timer, .checkbox span, #mute-btn, .set .key'
   for (const el of document.querySelectorAll(oneLine)) {
     if (!shown(el) || !el.textContent.trim()) continue
     if (lines(el) > 1) problems.push(`wraps onto ${lines(el)} lines: ${name(el)}`)
@@ -222,6 +222,18 @@ app.whenReady().then(async () => {
   await click('stop-btn')
   await until('recording to be saved', `!rec && !document.body.classList.contains('is-recording')`)
   await check('new recording, after one was saved')
+
+  // An Online call with the microphone muted: before Start, and while recording.
+  await click('mode-online')
+  await until('the call device check', `!/Checking/.test(document.getElementById('preflight-results').textContent)`)
+  await click('mute-btn')
+  await until('the next recording to start muted', `document.getElementById('mute-btn').getAttribute('aria-pressed') === 'true' && !document.getElementById('mute-state').classList.contains('hidden')`)
+  await check('new recording, online call, starts muted')
+  await click('start-btn')
+  await until('the muted recording to start', `rec && rec.mic && rec.mute.muted() && document.body.classList.contains('is-recording')`)
+  await check('recording, microphone muted', { noScroll: true })
+  await click('stop-btn')
+  await until('the muted recording to be saved', `!rec && !document.body.classList.contains('is-recording')`)
 
   assert.deepEqual(failures, [], `layout problems:\n  ${failures.join('\n  ')}`)
   console.log(`Layout test passed: ${checked} measurements, nothing wraps, spills, scrolls sideways or wears a badge.`)

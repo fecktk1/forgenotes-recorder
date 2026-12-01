@@ -303,6 +303,22 @@
             <p class="hint">Uses the calendar connected to your ForgeNotes account on the web. ForgeNotes reminds you and records on this computer.</p>
           </section>
 
+          <!-- Mute my microphone (app.js, mic-mute.js; the shortcut is held by shell.js while a
+               call is recorded). -->
+          <section class="group">
+            <h3>Microphone</h3>
+            <div class="list">
+              <label class="set">
+                <div class="txt"><b>Start with my microphone muted</b><span>Online calls only. Call audio still records.</span></div>
+                <input id="start-muted" type="checkbox" />
+              </label>
+              <div class="set">
+                <div class="txt"><b>Mute shortcut</b><span id="mute-key-status">Mutes or unmutes your microphone from any app.</span></div>
+                <span id="mute-key-now" class="key"></span>
+              </div>
+            </div>
+          </section>
+
           <section class="group">
             <h3>Privacy</h3>
             <div class="list">
@@ -345,6 +361,9 @@
 
         <!-- What the recorder has to say about the recording in hand, in plain words. -->
         <div class="notices">
+          <!-- Mute my microphone (app.js): said in words while it is on, and before Start when the
+               next recording begins muted. -->
+          <p id="mute-state" class="mute-state hidden" role="status"></p>
           <div id="silence-question" class="silence-question hidden" role="alert">
             <p id="silence-question-text"></p>
             <button id="silence-keep" class="btn primary" type="button">Keep recording</button>
@@ -364,6 +383,8 @@
             <button id="stop-btn" class="hidden" type="button" aria-label="Stop and save" title="Stop and save">Stop and save</button>
             <button id="pause-btn" class="hidden" type="button">Pause</button>
           </div>
+          <!-- Online call only: the microphone stops being recorded, the call audio goes on. -->
+          <button id="mute-btn" class="mute-btn hidden" type="button" aria-pressed="false"><span id="mute-label">Mute microphone</span></button>
           <p id="consent-copy" class="foot-label">Get consent first. ForgeNotes announces it when you start.</p>
         </footer>
       </main>
@@ -371,6 +392,7 @@
 
     <script src="capture-clock.js"></script>
     <script src="silence.js"></script>
+    <script src="mic-mute.js"></script>
     <script src="sign-in-errors.js"></script>
     <script src="product-analytics.js"></script>
     <script src="app.js"></script>

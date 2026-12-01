@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('desktop', {
   noteSnapshot: (rows) => ipcRenderer.send('shell:note-snapshot', rows),
   // The quick note shortcut: nothing to read it, { set: 'default' | 'off' | accelerator } to change it.
   noteShortcut: (request) => ipcRenderer.invoke('note:shortcut', request),
+  // The mute shortcut, held while an Online call is recorded: { held, label, refused, usual, fallback }.
+  muteShortcut: () => ipcRenderer.invoke('mute:shortcut'),
   checkForUpdates: (request) => ipcRenderer.invoke('update:check', request),
   // A menu drawn by the system at the pointer: [{ id, label, enabled } | { type: 'separator' }].
   // Resolves to the chosen id, or null.
@@ -86,8 +88,10 @@ contextBridge.exposeInMainWorld('desktop', {
   // Local recording fallback / offline queue. Blobs cross IPC as ArrayBuffers.
   saveRecording: (localId, meta, segments) => ipcRenderer.invoke('rec:save', { localId, meta, segments }),
   checkpoint: (localId, meta, segment) => ipcRenderer.invoke('rec:checkpoint', { localId, meta, segment }),
-  // details: { endedAt (ISO), stopReason }.
+  // details: { endedAt (ISO), stopReason, micMutedSpans }.
   finishRecording: (localId, details) => ipcRenderer.invoke('rec:finish', { localId, details }),
+  // The muted stretches of a recording in progress ([{ start_ms, end_ms }], end_ms null while running).
+  muteSpans: (localId, spans) => ipcRenderer.invoke('rec:mute-spans', { localId, spans }),
   markUploaded: (localId, sessionId) => ipcRenderer.invoke('rec:uploaded', { localId, sessionId }),
   readSegment: (localId, segment) => ipcRenderer.invoke('rec:segment', { localId, segment }),
   playback: (localId) => ipcRenderer.invoke('rec:playback', localId),

@@ -327,6 +327,8 @@ const localStore = () => recordings || (recordings = store())
 handle('rec:checkpoint', (_e, { localId, meta, segment }) => localStore().checkpoint(localId, meta, segment))
 // details: { endedAt, stopReason }, filtered by recording-store's finishDetails.
 handle('rec:finish', (_e, { localId, details } = {}) => localStore().finish(localId, details))
+// The stretches in which the microphone was muted, kept as soon as they change (mic-mute.js).
+handle('rec:mute-spans', (_e, { localId, spans } = {}) => localStore().setMutedSpans(localId, spans))
 handle('rec:uploaded', (_e, { localId, sessionId }) => localStore().update(localId, { state: 'uploaded', sessionId }))
 handle('rec:segment', (_e, { localId, segment }) => localStore().readSegment(localId, segment))
 handle('rec:playback', (_e, localId) => localStore().playback(localId))

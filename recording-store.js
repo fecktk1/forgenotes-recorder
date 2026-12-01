@@ -1,18 +1,21 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { cleanSpans } = require('./renderer/mic-mute')
 
 // Why a recording ended, as the renderer reports it at Stop.
 const STOP_REASONS = new Set(['manual', 'silence', 'save_failed', 'device_lost'])
 
 // The fields a finished recording may add to its meta.json, from the renderer: when it
-// ended (sent to the server as ended_at) and why. Anything else is dropped.
+// ended (sent to the server as ended_at), why, and the stretches in which the microphone was
+// muted (renderer/mic-mute.js; sent as mic_muted_spans). Anything else is dropped.
 function finishDetails(details) {
   const out = {}
   if (!details || typeof details !== 'object') return out
   const ended = typeof details.endedAt === 'string' ? Date.parse(details.endedAt) : NaN
   if (Number.isFinite(ended) && ended > 0) out.endedAt = new Date(ended).toISOString()
   if (STOP_REASONS.has(details.stopReason)) out.stopReason = details.stopReason
+  if (Array.isArray(details.micMutedSpans)) out.micMutedSpans = cleanSpans(details.micMutedSpans)
   return out
 }
 
@@ -63,7 +66,8 @@ function recordingStore(root) {
       segments.sort((a, b) => a.startOffsetMs - b.startOffsetMs || a.track.localeCompare(b.track))
       // checkpointedAt: when the newest segment reached the disk. For a recording cut off by
       // a crash or power loss (no Stop, so no endedAt) it is the best known end.
-      await atomic(path.join(dir, 'meta.json'), JSON.stringify({ ...saved, ...meta, state: 'recording', segments,
+      const spans = Array.isArray(meta && meta.micMutedSpans) ? { micMutedSpans: cleanSpans(meta.micMutedSpans) } : {}
+      await atomic(path.join(dir, 'meta.json'), JSON.stringify({ ...saved, ...meta, ...spans, state: 'recording', segments,
         tracks: [...new Set(segments.map((s) => s.track))], durationSec: Math.ceil(Math.max(...segments.map((s) => (s.startOffsetMs + s.durationMs) / 1000))),
         checkpointedAt: new Date().toISOString() }))
       return record
@@ -78,6 +82,17 @@ function recordingStore(root) {
   // Stop: the recording is complete on disk. details: { endedAt, stopReason } (see finishDetails).
   async function finish(id, details) {
     return update(id, { state: 'saved', ...finishDetails(details) })
+  }
+  // The microphone was muted or unmuted: keep the stretches with the recording at once, so a
+  // crash does not lose them. Before the first segment there is no meta.json yet; the first
+  // checkpoint carries them (they are part of the meta the renderer sends with it).
+  async function setMutedSpans(id, spans) {
+    return serialize(id, async () => {
+      let saved
+      try { saved = await metadata(id) } catch (error) { if (error.code === 'ENOENT') return false; throw error }
+      await atomic(path.join(directory(id), 'meta.json'), JSON.stringify({ ...saved, micMutedSpans: cleanSpans(spans) }))
+      return true
+    })
   }
   async function readSegment(id, segment) {
     const buf = await fs.readFile(path.join(directory(id), segmentName(segment)))
@@ -97,6 +112,6 @@ function recordingStore(root) {
     }
     return { meta, files }
   }
-  return { directory, metadata, checkpoint, update, finish, readSegment, playback }
+  return { directory, metadata, checkpoint, update, finish, setMutedSpans, readSegment, playback }
 }
 module.exports = { recordingStore, finishDetails }

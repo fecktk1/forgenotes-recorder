@@ -313,6 +313,31 @@
     ask()
   }
 
+  // ---------------------------------------------------------------- mute shortcut
+  // A shortcut from any app mutes and unmutes the microphone while a call is recorded. main
+  // (shell.js) asks the system for it when such a recording starts and lets it go at Stop; the
+  // usual one may be held by another app, and then the second one is used. Settings says which.
+  const muteBtn = el('mute-btn')
+  function drawMuteKey(status) {
+    if (!status || !el('mute-key-now')) return
+    const now = el('mute-key-now')
+    const said = el('mute-key-status')
+    if (status.refused) {
+      now.textContent = 'None'
+      said.textContent = `Another app holds ${status.usual} and ${status.fallback}. Use the Mute button.`
+    } else if (status.held) {
+      now.textContent = status.label
+      said.textContent = status.label === status.usual ? 'Mutes or unmutes your microphone from any app.' : `${status.usual} is in use by another app, so this one is used.`
+    } else {
+      now.textContent = status.usual
+      said.textContent = `Works while you record a call. If another app has it, ${status.fallback} is used.`
+    }
+    muteBtn.title = status.held ? status.label : ''
+  }
+  if (window.desktop && window.desktop.muteShortcut) {
+    Promise.resolve().then(() => window.desktop.muteShortcut()).then(drawMuteKey).catch(() => {})
+  }
+
   // ---------------------------------------------------------------- the other surfaces
   // One snapshot of the recorder, sent to main whenever it changes (at most every 120 ms).
   // The popover and the floating bar draw it; neither can touch a recording directly.
@@ -337,6 +362,12 @@
       callAudio: recording && cap ? { text: cap.textContent, bad: cap.classList.contains('bad') } : null,
       captions: captions ? { on: shown(captions), text: (el('live-text').textContent || '').slice(-280) } : null,
       question: shown(question) ? el('silence-question-text').textContent : '',
+      // Mute my microphone: offered (Online call), on, and the sentence that says so.
+      mute: {
+        available: body.classList.contains('is-signed') && shown(muteBtn),
+        muted: shown(muteBtn) && muteBtn.getAttribute('aria-pressed') === 'true',
+        text: shown(el('mute-state')) ? el('mute-state').textContent : '',
+      },
       status: shown(status) ? { text: status.textContent.slice(0, 200), kind: (status.className.match(/\b(error|warn|ok|busy)\b/) || ['busy'])[0] } : null,
       recent: [...el('pending-list').querySelectorAll('li[data-local-id]')].slice(0, 3).map((li) => ({
         id: li.dataset.localId,
@@ -356,7 +387,8 @@
       window.desktop.publishShellState(state)
     }, 120)
   }
-  for (const id of ['status', 'silence-question', 'live-panel', 'cap-system']) watch(el(id), { ...CLASS, ...TEXT }, publish)
+  for (const id of ['status', 'silence-question', 'live-panel', 'cap-system', 'mute-state']) watch(el(id), { ...CLASS, ...TEXT }, publish)
+  watch(muteBtn, { attributes: true, attributeFilter: ['class', 'aria-pressed'] }, publish)
   watch(el('live-text'), TEXT, publish)
   el('title').addEventListener('input', publish)
   el('mic').addEventListener('change', publish)
@@ -369,6 +401,8 @@
       if (type === 'start') { if (!body.classList.contains('is-recording')) press('start-btn') }
       else if (type === 'stop') press('stop-btn')
       else if (type === 'pause') press('pause-btn')
+      else if (type === 'mute') press('mute-btn')
+      else if (type === 'mute-key') drawMuteKey(command)
       else if (type === 'mode') press(command.mode === 'room' ? 'mode-room' : 'mode-online')
       else if (type === 'keep') press('silence-keep')
       else if (type === 'captions') press('live-toggle')
