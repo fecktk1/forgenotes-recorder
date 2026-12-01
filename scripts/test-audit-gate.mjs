@@ -64,3 +64,54 @@ test('every exception names its package, its reason and a review date', () => {
     assert.match(exception.reviewBy, /^\d{4}-\d{2}-\d{2}$/)
   }
 })
+
+// ---- an advisory in the app's dependencies, in a package the packaged app leaves out
+const leftOut = { 'GHSA-gggg-hhhh-iiii': { package: 'tar', reason: 'install-time only', reviewBy: '2026-12-05', leftOutOfApp: true } }
+const tarAdvisory = report(['tar', [advisory('tar', 'GHSA-gggg-hhhh-iiii')]])
+const lock = { '': {}, 'node_modules/onnxruntime-node': {}, 'node_modules/tar': {}, 'node_modules/tar/node_modules/yallist': {} }
+const build = (files) => ({ files: ['main.js', 'node_modules/**/*', '!node_modules/onnxruntime-node/**', ...files], packages: lock })
+
+test('an advisory in a package the app leaves out passes when its exception says so and build.files leaves it out', () => {
+  const result = evaluate(tarAdvisory, tarAdvisory, { today, exceptions: leftOut, build: build(['!node_modules/tar/**']) })
+  assert.equal(result.ok, true, result.problems.join('\n'))
+  assert.match(result.excused[0], /GHSA-gggg-hhhh-iiii .*leaves out/)
+})
+
+test('an exception that says a package is left out fails when build.files would copy it', () => {
+  const result = evaluate(tarAdvisory, tarAdvisory, { today, exceptions: leftOut, build: build([]) })
+  assert.equal(result.ok, false)
+  assert.ok(result.problems.some((p) => /says tar is left out of the app, but package\.json build\.files would copy node_modules\/tar/.test(p)), result.problems.join('\n'))
+})
+
+test('the claim is checked even when npm reports nothing, so it cannot go stale', () => {
+  const result = evaluate(clean, clean, { today, exceptions: leftOut, build: build([]) })
+  assert.equal(result.ok, false)
+})
+
+test('a nested copy counts: it is left out by its own pattern or by the package it sits in', () => {
+  const nested = { ...lock, 'node_modules/foo/node_modules/tar': {} }
+  const files = (extra) => ({ files: ['node_modules/**/*', '!node_modules/tar/**', ...extra], packages: nested })
+  assert.equal(evaluate(clean, clean, { today, exceptions: leftOut, build: files([]) }).ok, false)
+  assert.equal(evaluate(clean, clean, { today, exceptions: leftOut, build: files(['!node_modules/foo/**']) }).ok, true)
+  assert.equal(evaluate(clean, clean, { today, exceptions: leftOut, build: { files: ['node_modules/**/*', '!**/node_modules/tar/**'], packages: nested } }).ok, true)
+  // A copy only build tools install never ships.
+  assert.equal(evaluate(clean, clean, { today, exceptions: leftOut, build: { files: ['!node_modules/tar/**'], packages: { ...lock, 'node_modules/foo/node_modules/tar': { dev: true } } } }).ok, true)
+})
+
+test('a left-out exception past its review date fails', () => {
+  const result = evaluate(tarAdvisory, tarAdvisory, { today: new Date('2026-12-06T12:00:00Z'), exceptions: leftOut, build: build(['!node_modules/tar/**']) })
+  assert.equal(result.ok, false)
+  assert.match(result.problems.join('\n'), /due for review on 2026-12-05/)
+})
+
+test('an advisory in the app with no exception still fails, whatever build.files says', () => {
+  const other = report(['minimatch', [advisory('minimatch', 'GHSA-jjjj-kkkk-llll')]])
+  const result = evaluate(other, other, { today, exceptions: leftOut, build: build(['!node_modules/tar/**', '!node_modules/minimatch/**']) })
+  assert.equal(result.ok, false)
+  assert.match(result.problems.join('\n'), /GHSA-jjjj-kkkk-llll .*ships in the app/)
+})
+
+test('in this repository, every package an exception says is left out is left out of build.files', () => {
+  const result = evaluate(clean, clean, { today })
+  assert.deepEqual(result.problems, [])
+})

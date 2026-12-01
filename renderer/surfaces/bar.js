@@ -93,14 +93,20 @@
     else sayName([state.title || ''], { title: true })
   }
 
-  // The width the bar needs: every control beside the name, and room for a title such as
-  // "Untitled meeting" (or "Microphone muted") whole. shell.js keeps 440 as the least.
+  // The width the bar needs: every control beside the name, the Captions button included even
+  // while it is not there (so the bar's width never changes when captions come or go, and Mute,
+  // Pause and Stop never move), and room for a title such as "Untitled meeting" (or "Microphone
+  // muted") whole. shell.js keeps 440 as the least.
   const TITLE_ROOM = ['Untitled meeting', 'Microphone muted']
   function neededWidth() {
     const bar = el('bar')
     const name = el('name')
+    const captions = el('captions')
     if (!document.body.clientWidth) return 0
     const said = name.textContent
+    const absent = captions.classList.contains('hidden')
+    if (absent) captions.classList.remove('hidden')
+    steady(captions, [['Captions', false], ['Captions', true]])
     name.style.flex = 'none'
     let room = 0
     for (const words of TITLE_ROOM) {
@@ -110,6 +116,7 @@
     name.style.flex = ''
     name.textContent = said
     const others = bar.scrollWidth - name.getBoundingClientRect().width
+    if (absent) captions.classList.add('hidden')
     return Math.ceil(others + room + 2)
   }
 
