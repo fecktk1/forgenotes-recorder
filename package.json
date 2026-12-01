@@ -44,7 +44,8 @@
       "device-id.js",
       "notes-outbox.js",
       "calendar-schedule.js",
-      "calendar-service.js"
+      "calendar-service.js",
+      "!node_modules/tar/**"
     ],
     "directories": {
       "output": "release"
