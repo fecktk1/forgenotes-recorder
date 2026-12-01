@@ -273,7 +273,12 @@ app.whenReady().then(async () => {
   await until('the popover to close', () => !popover.isVisible())
   const barWas = callBar.getBounds()
   const popAt = popover.getBounds()
-  callBar.setPosition(popAt.x, popAt.y)
+  // Over the popover and wholly on the screen (macOS pulls a window that hangs off the edge back
+  // onto it when it is shown again, which would look like a move).
+  const area = require('electron').screen.getDisplayMatching(popAt).workArea
+  const [barW, barH] = callBar.getSize()
+  callBar.setPosition(Math.max(area.x, Math.min(popAt.x, area.x + area.width - barW)), Math.max(area.y, Math.min(popAt.y, area.y + area.height - barH)))
+  assert.ok((() => { const b = callBar.getBounds(); return b.x < popAt.x + popAt.width && popAt.x < b.x + b.width && b.y < popAt.y + popAt.height && popAt.y < b.y + b.height })(), 'the bar is put over the popover')
   const barMoved = callBar.getBounds()
   shell.togglePopover()
   await until('the popover to open', () => popover.isVisible())
