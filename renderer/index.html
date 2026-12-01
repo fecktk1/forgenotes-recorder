@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https:; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https:; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
     <title>ForgeNotes Recorder</title>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="styles.css" />
@@ -223,6 +223,17 @@
                 </div>
               </div>
 
+              <div id="live-panel" class="live-panel hidden">
+                <div class="live-head">
+                  <span class="live-title">Live captions</span>
+                  <span id="live-state" class="live-state"></span>
+                  <button id="live-toggle" class="btn link" type="button">Turn off</button>
+                </div>
+                <div id="live-scroll" class="live-scroll">
+                  <p id="live-text" class="live-text"></p>
+                </div>
+                <button id="live-latest" class="live-latest hidden" type="button">Latest</button>
+              </div>
             </div>
           </section>
         </section>
@@ -279,6 +290,11 @@
               <label class="set">
                 <div class="txt"><b>Upload as soon as I stop</b></div>
                 <input id="auto-upload" type="checkbox" />
+              </label>
+              <!-- Live captions (transcriber.js): the panel's Turn off, and the way back on. -->
+              <label class="set">
+                <div class="txt"><b>Live captions while recording</b><span>Made on this computer and never saved.</span></div>
+                <input id="live-captions" type="checkbox" checked />
               </label>
             </div>
             <p id="silence-message" class="hint hidden" role="status"></p>
@@ -398,5 +414,6 @@
     <script src="product-analytics.js"></script>
     <script src="app.js"></script>
     <script src="layout.js"></script>
+      <script type="module" src="transcriber.js"></script>
   </body>
 </html>
