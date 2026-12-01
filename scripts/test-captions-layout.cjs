@@ -25,9 +25,10 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 
-const DEFAULT_SIZE = [860, 580] // WINDOW_DEFAULT in main.js
-const TURN_SIZE = [619, 560] // just under the width where the list sits beside the pane
-const MIN_SIZE = [380, 520] // WINDOW_MIN in main.js
+const { WINDOW_DEFAULT, WINDOW_MIN } = require('../window-size')
+const DEFAULT_SIZE = [WINDOW_DEFAULT.width, WINDOW_DEFAULT.height]
+const TURN_SIZE = [619, WINDOW_MIN.height] // just under the width where the list sits beside the pane
+const MIN_SIZE = [WINDOW_MIN.width, WINDOW_MIN.height]
 const SIZES = [DEFAULT_SIZE, TURN_SIZE, MIN_SIZE]
 const SENTENCE = 'Thanks everyone for joining. The launch moves to Thursday the fourteenth, and Maria will send the revised budget of forty two thousand dollars by Friday. '
 const LONG_FAILURE = "Couldn't load the caption model: no available backend found. ERR: [webgpu] Error: Failed to get GPU adapter. You may need to enable flag --enable-unsafe-webgpu"
