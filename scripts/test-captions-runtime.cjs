@@ -411,7 +411,7 @@ app.whenReady().then(async () => {
   await run(`document.getElementById('pause-btn').click(); true`)
   await until('the buffered audio transcribed at Pause', async () => (await stub()).calls.length > beforePause, 4000)
   const flushed = (await stub()).calls[beforePause]
-  assert.ok(flushed.seconds > 1.5 && flushed.mic > 0.02, `Pause transcribed the ${flushed.seconds.toFixed(1)} s before it`)
+  assert.ok(flushed.seconds > 1.5 && flushed.peak > 0.02, `Pause transcribed the ${flushed.seconds.toFixed(1)} s before it, with sound in it (${JSON.stringify(flushed)})`)
   await until('its words shown while paused', async () => (await text('live-state')) === 'paused' && /^words \d+$/.test(await text('live-text')))
   await run(`document.getElementById('pause-btn').click(); true`)
   await until('listening after Resume', async () => (await text('live-state')) === 'listening')
