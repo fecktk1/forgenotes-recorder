@@ -119,6 +119,12 @@
                   <input id="system" type="checkbox" checked />
                 </label>
                 <p id="output-name" class="hint">Records what plays through your speakers or headphones.</p>
+                <!-- Screen video (screen-video.js): off unless turned on; a paid plan feature. -->
+                <label id="screen-video-row" class="checkbox hidden">
+                  <span>Record video</span>
+                  <input id="screen-video" type="checkbox" />
+                </label>
+                <p id="screen-video-hint" class="hint hidden">When you press Start you pick the one window or screen to record. Nothing else is captured.</p>
               </div>
 
               <!-- The device check says nothing while everything works. -->
@@ -221,6 +227,7 @@
                   <span class="cap" id="cap-system">Call audio</span>
                   <div class="meter"><div id="meter-system" class="meter-fill"></div></div>
                 </div>
+                <p id="cap-video" class="hint hidden"></p>
               </div>
 
               <div id="live-panel" class="live-panel hidden">
@@ -409,9 +416,23 @@
       </main>
     </div>
 
+    <!-- Record video: the one window or screen to record, picked before each recording. -->
+    <div id="screen-picker" class="screen-picker hidden" role="dialog" aria-modal="true" aria-labelledby="screen-picker-title">
+      <div class="screen-picker-card">
+        <h2 id="screen-picker-title">Choose what to record</h2>
+        <p class="hint">Pick the call's window, or a whole screen. Only what you pick is recorded, with the audio.</p>
+        <div id="screen-picker-list" class="screen-picker-list" role="listbox" aria-label="Windows and screens"></div>
+        <div class="screen-picker-acts">
+          <button id="screen-picker-audio" class="btn" type="button">Record without video</button>
+          <button id="screen-picker-cancel" class="btn link" type="button">Cancel</button>
+        </div>
+      </div>
+    </div>
+
     <script src="capture-clock.js"></script>
     <script src="silence.js"></script>
     <script src="mic-mute.js"></script>
+    <script src="screen-video.js"></script>
     <script src="sign-in-errors.js"></script>
     <script src="product-analytics.js"></script>
     <script src="app.js"></script>

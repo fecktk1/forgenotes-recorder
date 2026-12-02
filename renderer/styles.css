@@ -286,3 +286,16 @@ body.is-paused .wave i { background: var(--faint); }
   .view { padding: 14px 20px 18px; }
   .notices, .foot { padding-left: 20px; padding-right: 20px; }
 }
+
+/* Record video: the window or screen picker (screen-video.js). A plain modal over the app, one
+   tile per window or screen with its picture and name. */
+.screen-picker { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 20px; background: rgba(0, 0, 0, 0.45); }
+.screen-picker-card { width: min(760px, 100%); max-height: calc(100vh - 40px); display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--window); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); }
+.screen-picker-card h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.screen-picker-list { min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; padding: 2px; }
+.screen-tile { display: flex; flex-direction: column; gap: 6px; padding: 6px; border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--control); text-align: left; color: var(--text); cursor: default; }
+.screen-tile:hover { background: var(--hover); }
+.screen-tile:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.screen-tile img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; border-radius: 4px; background: rgba(0, 0, 0, 0.25); }
+.screen-tile span { font-size: 12px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.screen-picker-acts { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }

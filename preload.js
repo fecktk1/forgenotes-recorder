@@ -45,6 +45,9 @@ contextBridge.exposeInMainWorld('desktop', {
 
   // Free disk space on the recordings volume (preflight); null if unavailable.
   diskFree: () => ipcRenderer.invoke('disk:free'),
+  // Screen video: the windows and screens to pick from, and the pick for the next recording.
+  screenSources: () => ipcRenderer.invoke('screen:sources'),
+  chooseScreenSource: (id) => ipcRenderer.invoke('screen:choose', id),
 
   // Append a line to the upload diagnostics log (userData/upload-log.txt).
   appendLog: (line) => ipcRenderer.invoke('log:append', line),

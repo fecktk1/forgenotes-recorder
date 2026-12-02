@@ -29,7 +29,7 @@ function recordingStore(root) {
     return target
   }
   function segmentName(s) {
-    if (!['mic', 'system', 'mixed'].includes(s.track) || !Number.isSafeInteger(s.seq) || s.seq < 0) throw new Error('invalid_segment')
+    if (!['mic', 'system', 'mixed', 'video'].includes(s.track) || !Number.isSafeInteger(s.seq) || s.seq < 0) throw new Error('invalid_segment')
     return `${s.track}-${String(s.seq).padStart(4, '0')}.webm`
   }
   async function atomic(file, data) {
