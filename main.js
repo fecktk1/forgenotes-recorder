@@ -176,16 +176,27 @@ function createWindow() {
   shell.attach(mainWindow)
 
   // System-audio loopback: when the renderer calls getDisplayMedia({audio:true}),
-  // hand back a screen source for video (discarded) + the loopback audio stream.
+  // hand back a screen source for video + the loopback audio stream. The video is discarded
+  // unless the person turned on Record video and picked a window or screen for this recording
+  // (screen:choose below): then that source is the video, and it is recorded (screen-video.js).
   session.defaultSession.setDisplayMediaRequestHandler(
     (_request, callback) => {
+      const chosen = takeChosenSource()
+      lastScreenGrant = { chosen: Boolean(chosen), honoured: false }
       desktopCapturer
-        .getSources({ types: ['screen'] })
+        .getSources({ types: chosen ? ['window', 'screen'] : ['screen'] })
         .then((sources) => {
-          console.log(`[forgenotes:main] loopback request — ${sources.length} screen source(s)`)
+          const picked = chosen ? sources.find((s) => s.id === chosen) : null
+          // Whether the video is the person's pick: the renderer records video only then. A screen
+          // stands in when the pick is gone (Windows call audio needs a video source), and that
+          // screen's video is never recorded.
+          lastScreenGrant = { chosen: Boolean(chosen), honoured: Boolean(picked) }
+          if (chosen && !picked) console.warn('[forgenotes:main] the chosen window or screen is gone; a screen is used for the call audio only')
+          const video = picked || sources.find((s) => s.id.startsWith('screen:')) || sources[0]
+          console.log(`[forgenotes:main] capture request: ${sources.length} source(s), ${picked ? 'the chosen source' : 'a screen'} for video`)
           // Windows system-audio loopback needs a video source alongside audio:'loopback'.
           // If none enumerated, still try audio-only loopback rather than returning nothing.
-          callback(sources.length ? { video: sources[0], audio: 'loopback' } : { audio: 'loopback' })
+          callback(video ? { video, audio: 'loopback' } : { audio: 'loopback' })
         })
         .catch((err) => {
           console.error('[forgenotes:main] desktopCapturer.getSources failed:', err)
@@ -280,6 +291,30 @@ handle('open:external', async (_e, url) => {
 
 // Free disk space on the recordings volume (preflight). statfs is Node 18.15+/Electron;
 // returns null if unavailable so the renderer degrades gracefully (recording still works).
+// Screen video (renderer/screen-video.js): the windows and screens the person can pick for one
+// recording, with small pictures, leaving out this app's own windows; and the pick itself, held
+// for the next capture request only.
+let chosenSource = null // { id, at }
+let lastScreenGrant = null // { chosen, honoured }: what the last capture request was answered with
+const CHOSEN_SOURCE_TTL_MS = 60 * 1000
+function takeChosenSource() {
+  const pick = chosenSource
+  chosenSource = null
+  return pick && Date.now() - pick.at < CHOSEN_SOURCE_TTL_MS ? pick.id : null
+}
+handle('screen:sources', async () => {
+  const own = new Set(BrowserWindow.getAllWindows().map((w) => { try { return w.getMediaSourceId() } catch { return null } }).filter(Boolean))
+  const sources = await desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false })
+  return sources
+    .filter((s) => !own.has(s.id) && !(s.thumbnail && s.thumbnail.isEmpty()))
+    .map((s) => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL() }))
+})
+handle('screen:grant', async () => lastScreenGrant)
+handle('screen:choose', async (_e, id) => {
+  chosenSource = typeof id === 'string' && /^(window|screen):[\w:-]{1,80}$/.test(id) ? { id, at: Date.now() } : null
+  return Boolean(chosenSource)
+})
+
 handle('disk:free', async () => {
   try {
     if (typeof fs.statfs !== 'function') return null

@@ -1,23 +1,24 @@
 {
   "name": "forgenotes-recorder",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "private": true,
   "description": "ForgeNotes desktop recorder for online calls and single-microphone room recordings.",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "verify": "node --check renderer/product-analytics.js && node --check renderer/capture-clock.js && node --check renderer/silence.js && node --check renderer/mic-mute.js && node --check renderer/caption-tail.js && node --check renderer/transcriber.js && node --check renderer/pcm-worklet.js && node --check renderer/sign-in-errors.js && node --check renderer/app.js && node --check renderer/layout.js && node --check renderer/surfaces/popover.js && node --check renderer/surfaces/bar.js && node --check shell.js && node --check notes-outbox.js && node --check renderer/surfaces/note.js && node --check preload-surface.js && node --check main.js && node --check device-id.js && node --check calendar-schedule.js && node --check window-size.js && node --check calendar-service.js && node scripts/verify-capture-profile.mjs",
+    "verify": "node --check renderer/product-analytics.js && node --check renderer/capture-clock.js && node --check renderer/silence.js && node --check renderer/mic-mute.js && node --check renderer/screen-video.js && node --check renderer/caption-tail.js && node --check renderer/transcriber.js && node --check renderer/pcm-worklet.js && node --check renderer/sign-in-errors.js && node --check renderer/app.js && node --check renderer/layout.js && node --check renderer/surfaces/popover.js && node --check renderer/surfaces/bar.js && node --check shell.js && node --check notes-outbox.js && node --check renderer/surfaces/note.js && node --check preload-surface.js && node --check main.js && node --check device-id.js && node --check calendar-schedule.js && node --check window-size.js && node --check calendar-service.js && node scripts/verify-capture-profile.mjs",
     "prepare:config": "node scripts/write-production-config.mjs",
     "dist:win": "npm run prepare:config && electron-builder --win --x64 --publish never",
     "release": "electron-builder --win --publish always",
     "dist:store": "npm run prepare:config && electron-builder --win appx --x64 --publish never && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-store-package.ps1",
     "audit:gate": "node scripts/audit-gate.mjs",
-    "test": "node --test scripts/test-notes-outbox.cjs scripts/test-audit-gate.mjs scripts/test-recording-store.cjs scripts/test-token-store.cjs scripts/test-capture-clock.cjs scripts/test-silence.cjs scripts/test-device-id.cjs scripts/test-supabase-key.mjs scripts/test-sign-in-errors.cjs scripts/test-product-analytics.cjs scripts/test-calendar-schedule.cjs scripts/test-calendar-service.cjs scripts/test-mic-mute.cjs scripts/test-window-size.cjs scripts/test-caption-tail.cjs",
+    "test": "node --test scripts/test-notes-outbox.cjs scripts/test-audit-gate.mjs scripts/test-recording-store.cjs scripts/test-token-store.cjs scripts/test-capture-clock.cjs scripts/test-silence.cjs scripts/test-device-id.cjs scripts/test-supabase-key.mjs scripts/test-sign-in-errors.cjs scripts/test-product-analytics.cjs scripts/test-calendar-schedule.cjs scripts/test-calendar-service.cjs scripts/test-mic-mute.cjs scripts/test-window-size.cjs scripts/test-caption-tail.cjs scripts/test-screen-video.cjs",
     "test:media-runtime": "electron scripts/test-media-runtime.cjs",
     "test:shell": "electron scripts/test-shell-hardening.cjs",
     "test:capture-runtime": "electron scripts/test-capture-runtime.cjs && electron scripts/test-mute-runtime.cjs && electron scripts/test-captions-runtime.cjs",
     "test:layout": "electron scripts/test-layout.cjs && electron scripts/test-captions-layout.cjs",
     "test:surfaces": "electron scripts/test-shell.cjs && electron scripts/test-live-captions-scroll.cjs",
+    "test:screen-video": "electron scripts/test-screen-video-runtime.cjs",
     "check:live-captions": "electron scripts/check-live-captions-engine.cjs",
     "check:live-captions-speech": "electron scripts/check-live-captions-speech.cjs",
     "test:playback": "electron scripts/test-playback.cjs"
@@ -118,6 +119,9 @@
     "@xmldom/xmldom": "0.8.15",
     "global-agent": "4.1.3",
     "sharp": "0.35.5",
-    "minimatch@>=7.0.0 <11.0.1": "11.0.9"
+    "minimatch@>=7.0.0 <11.0.1": "11.0.9",
+    "@huggingface/transformers": {
+      "onnxruntime-node": "npm:onnxruntime-common@1.22.0-dev.20250409-89f8206ba4"
+    }
   }
 }
