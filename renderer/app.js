@@ -1331,6 +1331,10 @@ async function startRecording() {
   rec.meters = setupMeters(micStream, systemStream)
   show('meters')
   startSilenceWatch(rec)
+  // Live captions (transcriber.js) hear a merged copy of both tracks. Fire-and-forget: they
+  // must never delay or endanger the recording. While the microphone is muted its track
+  // delivers zeros, so the captions hear only the call.
+  if (window.fnLive) { liveClear(); window.fnLive.start({ micStream, systemStream }) }
 
   $('start-btn').classList.add('hidden')
   $('pause-btn').classList.remove('hidden')
@@ -1418,6 +1422,7 @@ function togglePause() {
     current.paused = true
     current.clock.pause(now)
     syncSilenceHold(current)
+    if (window.fnLive) window.fnLive.setPaused(true)
     $('pause-btn').textContent = 'Resume'
     $('rec-indicator').classList.add('hidden')
   } else {
@@ -1431,6 +1436,7 @@ function togglePause() {
       segments.forEach((s) => { if (s.recorder.state === 'paused') s.recorder.resume() })
     }
     syncSilenceHold(current)
+    if (window.fnLive) window.fnLive.setPaused(false)
     $('pause-btn').textContent = 'Pause'
     show('rec-indicator')
     // The computer slept while paused, which ended the segment: start a new one.
@@ -1465,6 +1471,7 @@ async function stopRecording(reason = 'manual') {
   current.meta.micMutedSpans = current.mute.spans()
   if (current.silence) current.silence.dispose()
   hideSilenceQuestion(current)
+  if (window.fnLive) window.fnLive.stop()
   clearInterval(current.rotateTimer)
   clearInterval(current.timer)
   if (current.meters) current.meters.stop()
@@ -2047,6 +2054,8 @@ function wireEvents() {
   $('start-muted').checked = startMuted
   $('auto-upload').checked = localStorage.getItem('fn_auto_upload') === 'true'
   $('auto-upload').onchange = (e) => localStorage.setItem('fn_auto_upload', String(e.target.checked))
+  // Live captions: the same choice as the panel's Turn off, so it can be turned back on.
+  $('live-captions').onchange = (e) => setLiveCaptions(e.target.checked)
   // "Announce recording aloud" — on unless the user switched it off. Set before
   // setCaptureProfile() below so the consent line renders with the right wording.
   let announceOn = true
@@ -2108,3 +2117,136 @@ function wireEvents() {
 }
 
 boot()
+
+
+// ── Live captions panel ──────────────────────────────────────────────────────
+// The engine lives in transcriber.js (a module); this owns only pixels.
+//
+// The panel follows the newest words by itself: nobody should have to scroll down to keep up.
+// It stops following only when the person scrolls up (wheel, trackpad, keys or the scrollbar),
+// because reading what was said two minutes ago is what the panel is for, and it follows again
+// when they scroll back to the end or press Latest. A scroll the person did not make (new
+// text, the panel or the window changing size) never turns following off.
+let liveFollowing = true
+let liveUserScrollAt = 0
+const LIVE_USER_SCROLL_MS = 400
+const LIVE_END_SLACK_PX = 24
+
+function liveAtEnd(el) { return el.scrollTop + el.clientHeight >= el.scrollHeight - LIVE_END_SLACK_PX }
+function liveToEnd() {
+  const el = $('live-scroll')
+  el.scrollTop = el.scrollHeight
+}
+function liveFollow(on) {
+  liveFollowing = on
+  $('live-latest').classList.toggle('hidden', on)
+}
+
+function liveSetState(text) { $('live-state').textContent = text }
+
+// Settings > Recording and the panel's Turn off say the same thing, so captions turned off can
+// be turned back on. Turned on during a recording, they start for it (unless it is paused:
+// then from the next recording).
+function setLiveCaptions(on) {
+  if (!window.fnLive) { $('live-captions').checked = true; return }
+  window.fnLive.setEnabled(on)
+  const current = rec
+  // Turned off during a recording: the panel goes, and a line says where to turn them back on.
+  $('live-off-note').classList.toggle('hidden', on || !current || current.stopping)
+  if (on && current && !current.stopping && !current.paused) { liveClear(); window.fnLive.start({ micStream: current.micStream, systemStream: current.systemStream }) }
+}
+
+// Each start of the captions begins with an empty panel: never the last recording's words.
+function liveClear() {
+  $('live-text').textContent = ''
+  liveSetState('')
+  $('live-off-note').classList.add('hidden')
+}
+
+// What the engine last said it is doing ('listening', 'paused', ...).
+let liveState = 'idle'
+
+// Muted with no call audio, there is nothing to caption, and the state line says so.
+function liveMutedWords() {
+  const current = rec
+  if (!current || !current.mute || typeof current.mute.muted !== 'function' || !current.mute.muted()) return ''
+  const call = current.systemStream && current.systemStream.getAudioTracks().some((t) => t.readyState === 'live')
+  return call ? '' : 'muted, nothing to caption'
+}
+function liveShowListening() {
+  if (liveState === 'listening') liveSetState(liveMutedWords() || 'listening')
+}
+
+window.addEventListener('fn-live', (event) => {
+  const d = event.detail || {}
+  const panel = $('live-panel')
+  if (d.type === 'ready') {
+    $('live-toggle').textContent = window.fnLive.enabled() ? 'Turn off' : 'Turn on'
+    $('live-captions').checked = window.fnLive.enabled()
+    return
+  }
+  if (d.type === 'enabled') {
+    $('live-toggle').textContent = d.enabled ? 'Turn off' : 'Turn on'
+    $('live-captions').checked = d.enabled
+    if (!d.enabled) panel.classList.add('hidden')
+    return
+  }
+  if (d.type === 'progress') {
+    panel.classList.remove('hidden')
+    liveSetState(`downloading model… ${d.progress}%`)
+    return
+  }
+  if (d.type === 'state') {
+    liveState = d.state
+    if (d.state === 'idle') { panel.classList.add('hidden'); $('live-off-note').classList.add('hidden'); return }
+    panel.classList.remove('hidden')
+    if (d.state === 'loading') liveSetState('loading model…')
+    else if (d.state === 'listening') { liveShowListening(); liveFollow(true) }
+    else if (d.state === 'paused') liveSetState('paused')
+    else if (d.state === 'unsupported') { liveSetState('unavailable on this machine'); $('live-text').textContent = 'Live captions need WebGPU, which this machine does not offer. Recording is unaffected.' }
+    else if (d.state === 'failed') { liveSetState('stopped'); if (d.message) $('live-text').textContent = d.message }
+    return
+  }
+  if (d.type === 'text') {
+    panel.classList.remove('hidden')
+    $('live-text').textContent = d.text
+    if (liveFollowing) liveToEnd()
+  }
+})
+
+{
+  const scroller = $('live-scroll')
+  // Chromium would otherwise keep an older line in place as text is added, which is a scroll
+  // the person did not make.
+  scroller.style.overflowAnchor = 'none'
+  const byPerson = () => { liveUserScrollAt = Date.now() }
+  for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) scroller.addEventListener(type, byPerson, { passive: true })
+  scroller.addEventListener('scroll', () => {
+    if (liveAtEnd(scroller)) { liveFollow(true); return }
+    if (Date.now() - liveUserScrollAt <= LIVE_USER_SCROLL_MS) liveFollow(false)
+    else if (liveFollowing) liveToEnd()
+  })
+  // The panel or the text changing size (a taller window, a sentence appearing above the
+  // panel) moves the end without any scroll event.
+  if (typeof ResizeObserver === 'function') {
+    const stay = new ResizeObserver(() => { if (liveFollowing) liveToEnd() })
+    stay.observe(scroller)
+    stay.observe($('live-text'))
+  }
+}
+
+// Mute and call audio change what there is to caption (mic-mute.js, where the app has it).
+{
+  const sync = () => liveShowListening()
+  if ($('mute-btn')) new MutationObserver(sync).observe($('mute-btn'), { attributes: true, attributeFilter: ['aria-pressed'] })
+  if ($('cap-system')) new MutationObserver(sync).observe($('cap-system'), { childList: true, characterData: true, subtree: true })
+}
+
+$('live-latest').addEventListener('click', () => {
+  liveFollow(true)
+  liveToEnd()
+})
+
+$('live-toggle').addEventListener('click', () => {
+  setLiveCaptions(!window.fnLive.enabled())
+})

@@ -2,6 +2,26 @@
 
 This repository ships Windows only. macOS ships separately from `fecktk1/forgenotes-recorder-mac`.
 
+## Version 1.6.0 (not released)
+
+Stacked on 1.5.0 (Mute my microphone).
+
+- **Live captions** while recording, made on this computer: Whisper base.en on WebGPU (transformers.js 3.8.1), from a merged copy of the microphone and the call audio every 5 seconds. A preview only: nothing is stored or uploaded and the server transcript stays the one that counts. The model (about 80 MB) is downloaded once from huggingface.co and cached. The same feature as the macOS app, with its fix that loads the speech engine from inside the app (the page's Content-Security-Policy refuses cdn.jsdelivr.net): `script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https:`.
+- Unavailable (said in the panel, nothing downloaded) without WebGPU or where Windows offers no graphics adapter; any failure stops the captions with a sentence and never touches the recording.
+- Muted, the captions hear only the call; muted with no call audio they say there is nothing to caption. Pause captions what was said up to it. Silence is not transcribed, and what Whisper writes for music or a quiet room ("[Music]", "(upbeat music)", "you you you", "Thank you.") is left out. Each chunk ends at a quiet moment, and the first words of a recording are kept while the model loads.
+- The panel follows the newest words unless you scroll up (Latest brings it back). Turn off in the panel says where to turn them back on: **Live captions while recording** in Settings > Recording.
+- Packaging: only `transformers.min.js` and ONNX Runtime's `.mjs` and `.wasm` from `@huggingface/transformers/dist` ship; onnxruntime-node, onnxruntime-web, onnxruntime-common, sharp and @img are left out. `sharp` is pinned to 0.35.5 (as in the macOS app) for GHSA-f88m-g3jw-g9cj, GHSA-rgj7-g3m4-5g8c and GHSA-wq5f-xc86-pv6w in 0.34.x; it does not ship.
+
+Notes for the GitHub release (paste-ready):
+
+```
+ForgeNotes Recorder 1.6.0 for Windows
+
+- Live captions while you record, made on this computer. Nothing is uploaded or kept, and your transcript still arrives after upload as before. The first time, ForgeNotes downloads the speech model (about 80 MB).
+- Needs a graphics card that supports WebGPU. Without one, the window says captions are unavailable and recording works as always.
+- Turn captions off in the window, or in Settings > Recording.
+```
+
 ## Version 1.5.0 (not released)
 
 - **Mute my microphone** for Online call recordings: the call audio keeps recording while nothing from your microphone is saved. In the window, the tray popover and the floating bar, one click either way, and Alt+Shift+M from any app during a call recording. Settings > Microphone chooses Alt+Shift+M, Ctrl+Alt+Shift+M or Off; the app never switches by itself. Every surface says "Microphone muted. Call audio is still recording." ("Nothing is being recorded." when the call audio could not be captured).
