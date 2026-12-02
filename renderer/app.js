@@ -1349,6 +1349,14 @@ async function startRecording() {
       if (videoSource) await window.desktop.chooseScreenSource(videoSource.id)
       const disp = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
       const videoTracks = disp.getVideoTracks()
+      // Only the person's pick is ever recorded: when it was gone, main answered with a screen
+      // for the call audio, and that video is dropped here.
+      const grant = videoSource ? await window.desktop.screenGrant().catch(() => null) : null
+      if (videoSource && !(grant && grant.honoured)) {
+        warning = `The window you picked (${videoSource.name}) is no longer there. Recording without video.`
+        void diag('the picked window or screen was gone at Start; no video recorded')
+        videoSource = null
+      }
       if (videoSource && videoTracks.length) {
         for (const t of videoTracks) {
           try { await t.applyConstraints(FnScreenVideo.trackConstraints()) } catch (e) { void diag(`video constraints not applied: ${e.message}`) }
@@ -1821,7 +1829,18 @@ async function uploadSegments(localId, meta, seqd) {
     let resumed = 0
     let videoDropped = null
     for (const saved of FnScreenVideo.audioFirst(seqd)) {
-      const s = { ...saved, blob: saved.blob || new Blob([await window.desktop.readSegment(localId, saved)], { type: FnScreenVideo.segmentType(saved.track) }) }
+      if (saved.track === FnScreenVideo.TRACK && videoDropped) { done += 1; continue }
+      let s
+      try {
+        s = { ...saved, blob: saved.blob || new Blob([await window.desktop.readSegment(localId, saved)], { type: FnScreenVideo.segmentType(saved.track) }) }
+      } catch (e) {
+        // A damaged video part on this computer drops the rest of the video, never the meeting.
+        if (saved.track !== FnScreenVideo.TRACK) throw e
+        videoDropped = e.message || 'video part unreadable'
+        await diag(`video for ${localId} not uploaded from part ${saved.seq}: ${videoDropped}`)
+        done += 1
+        continue
+      }
       const sha = await sha256Hex(await s.blob.arrayBuffer())
       const prev = have.get(`${s.track}:${s.seq}`)
       const alreadyUploaded = prev && (prev.sha256 ? prev.sha256 === sha : Number(prev.bytes) === s.blob.size)

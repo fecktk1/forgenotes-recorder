@@ -78,6 +78,16 @@ app.whenReady().then(async () => {
   await delay(500)
   assert.equal(await visible('stop-btn'), false, 'Cancel did not start a recording')
 
+  // A pick that is gone by the time the capture starts is reported as not honoured, so the
+  // renderer records no video (main still answers with a screen, for the call audio only).
+  const gone = await run(`(async () => {
+    await window.desktop.chooseScreenSource('window:999999:0')
+    const d = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+    d.getTracks().forEach((t) => t.stop())
+    return window.desktop.screenGrant()
+  })()`)
+  assert.deepEqual(gone, { chosen: true, honoured: false })
+
   // Start, pick the first screen.
   await run(`document.getElementById('start-btn').click(); true`)
   await until('the sources again', () => run(`document.querySelectorAll('#screen-picker-list .screen-tile').length > 0`), 15000)

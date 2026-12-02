@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('desktop', {
   // Screen video: the windows and screens to pick from, and the pick for the next recording.
   screenSources: () => ipcRenderer.invoke('screen:sources'),
   chooseScreenSource: (id) => ipcRenderer.invoke('screen:choose', id),
+  // Whether the last capture's video was the pick (false: the pick was gone; record no video).
+  screenGrant: () => ipcRenderer.invoke('screen:grant'),
 
   // Append a line to the upload diagnostics log (userData/upload-log.txt).
   appendLog: (line) => ipcRenderer.invoke('log:append', line),

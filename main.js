@@ -182,11 +182,16 @@ function createWindow() {
   session.defaultSession.setDisplayMediaRequestHandler(
     (_request, callback) => {
       const chosen = takeChosenSource()
+      lastScreenGrant = { chosen: Boolean(chosen), honoured: false }
       desktopCapturer
         .getSources({ types: chosen ? ['window', 'screen'] : ['screen'] })
         .then((sources) => {
           const picked = chosen ? sources.find((s) => s.id === chosen) : null
-          if (chosen && !picked) console.warn('[forgenotes:main] the chosen window or screen is gone; a screen is used for the call audio')
+          // Whether the video is the person's pick: the renderer records video only then. A screen
+          // stands in when the pick is gone (Windows call audio needs a video source), and that
+          // screen's video is never recorded.
+          lastScreenGrant = { chosen: Boolean(chosen), honoured: Boolean(picked) }
+          if (chosen && !picked) console.warn('[forgenotes:main] the chosen window or screen is gone; a screen is used for the call audio only')
           const video = picked || sources.find((s) => s.id.startsWith('screen:')) || sources[0]
           console.log(`[forgenotes:main] capture request: ${sources.length} source(s), ${picked ? 'the chosen source' : 'a screen'} for video`)
           // Windows system-audio loopback needs a video source alongside audio:'loopback'.
@@ -290,6 +295,7 @@ handle('open:external', async (_e, url) => {
 // recording, with small pictures, leaving out this app's own windows; and the pick itself, held
 // for the next capture request only.
 let chosenSource = null // { id, at }
+let lastScreenGrant = null // { chosen, honoured }: what the last capture request was answered with
 const CHOSEN_SOURCE_TTL_MS = 60 * 1000
 function takeChosenSource() {
   const pick = chosenSource
@@ -303,6 +309,7 @@ handle('screen:sources', async () => {
     .filter((s) => !own.has(s.id) && !(s.thumbnail && s.thumbnail.isEmpty()))
     .map((s) => ({ id: s.id, name: s.name, thumbnail: s.thumbnail.toDataURL() }))
 })
+handle('screen:grant', async () => lastScreenGrant)
 handle('screen:choose', async (_e, id) => {
   chosenSource = typeof id === 'string' && /^(window|screen):[\w:-]{1,80}$/.test(id) ? { id, at: Date.now() } : null
   return Boolean(chosenSource)
