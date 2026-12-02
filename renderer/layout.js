@@ -320,7 +320,7 @@
   // and never switches to other keys by itself.
   const muteBtn = el('mute-btn')
   const muteChoice = el('mute-key-choice')
-  const MUTE_REST = 'Mutes or unmutes your microphone from any app during a call.'
+  const MUTE_REST = 'Works from any app during a call.'
   function drawMuteKey(status) {
     if (!status || !muteChoice) return
     const options = [['usual', status.usual], ['other', status.other], ['off', 'Off']]

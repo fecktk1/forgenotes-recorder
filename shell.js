@@ -246,7 +246,7 @@ function createShell(options) {
     if (typeof options.meetings !== 'function') return []
     try { return cleanMeetingList(options.meetings()) } catch { return [] }
   }
-  const shared = () => ({ ...state, muteKey: keyLabel(muteKey), notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) }, meetings: state.signedIn ? meetings() : [] })
+  const shared = () => ({ ...state, muteKey: keyLabel(muteKey), muteShortcut: keyLabel(chosenMuteKey()), popoverMax: popoverMaxHeight(), notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) }, meetings: state.signedIn ? meetings() : [] })
   function broadcast() {
     const next = shared()
     for (const w of surfaces()) w.webContents.send('surface:state', next)
@@ -269,12 +269,25 @@ function createShell(options) {
     }
   }
 
+  // The work area of the screen the popover opens on (tests may stand in a smaller one).
+  let testArea = null
+  function popoverArea() {
+    if (testArea) return testArea
+    const icon = tray ? tray.getBounds() : null
+    const at = icon && icon.width ? { x: icon.x, y: icon.y } : screen.getCursorScreenPoint()
+    return screen.getDisplayNearestPoint(at).workArea
+  }
+  // The most the popover may be: its screen's work area, less a margin. Past that the page's
+  // middle lists scroll (popover.js), so nothing in it is ever out of reach.
+  const POPOVER_MARGIN = 24
+  const popoverMaxHeight = () => Math.max(200, popoverArea().height - POPOVER_MARGIN)
+
   // The popover hangs from the icon: under the menu bar on macOS, above the tray on Windows.
   function placePopover() {
     if (!alive(popover) || !tray) return
     const icon = tray.getBounds()
     const [width, height] = popover.getSize()
-    const area = screen.getDisplayNearestPoint({ x: icon.x, y: icon.y }).workArea
+    const area = popoverArea()
     let x = Math.round(icon.x + icon.width / 2 - width / 2)
     let y = icon.y < area.y + area.height / 2 ? icon.y + icon.height + 6 : icon.y - height - 12
     if (!icon.width) { x = area.x + area.width - width - 8; y = IS_MAC ? area.y + 4 : area.y + area.height - height - 8 }
@@ -609,7 +622,8 @@ function createShell(options) {
   ipcMain.on('surface:size', (event, size) => {
     if (!isSurface(event)) return
     const window = BrowserWindow.fromWebContents(event.sender)
-    const height = Math.max(44, Math.min(640, Math.round(Number(size && size.height) || 0)))
+    const most = window === popover ? popoverMaxHeight() : 640
+    const height = Math.max(44, Math.min(most, Math.round(Number(size && size.height) || 0)))
     if (!window || !height) return
     const [width, current] = window.getSize()
     // The bar's width follows what it asks for, only when that changes (Captions coming or
@@ -864,6 +878,8 @@ function createShell(options) {
     windows: () => ({ popover: alive(popover) ? popover : null, bar: alive(bar) ? bar : null, note: alive(note) ? note : null }),
     BAR_WIDTH,
     BAR_WIDTH_MAX,
+    // Tests: stand in a work area for the popover's screen (null for the real one).
+    setTestWorkArea: (area) => { testArea = area || null; if (alive(popover)) popover.webContents.send('surface:state', shared()) },
     togglePopover,
     showNote,
     notes: () => notes().list(),

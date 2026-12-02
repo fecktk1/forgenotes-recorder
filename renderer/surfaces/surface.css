@@ -15,6 +15,11 @@ button { cursor: default; }
 
 /* ── Popover ───────────────────────────────────────────────────────────────── */
 .pop { padding: 14px; }
+/* Never taller than its window: Record at the top and the links at the bottom stay in view,
+   and the lists between them scroll when the window cannot be tall enough (shell.js). */
+#ready:not(.hidden) { display: flex; flex-direction: column; }
+#ready > * { flex: none; }
+#ready > .lists { flex: 0 1 auto; min-height: 0; overflow-y: auto; margin: 0 -14px; padding: 0 14px; }
 .name { width: 100%; padding: 0 0 10px; border: 0; background: none; font: 600 16px/1.25 var(--display); outline: none; }
 .name::placeholder { color: var(--faint); font-weight: 500; }
 .go { width: calc(100% + 12px); margin: 0 -6px; display: flex; align-items: center; gap: 12px; padding: 6px; border: 0; border-radius: var(--radius); background: none; text-align: left; transition: background 0.1s; }

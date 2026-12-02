@@ -30,6 +30,8 @@
     state = next
     const recording = Boolean(state.recording)
     show('ready', !recording)
+    // The most the popover can be on its screen (shell.js): past it the lists scroll.
+    el('ready').style.maxHeight = state.popoverMax ? `${Math.max(160, state.popoverMax - 28)}px` : ''
     show('live', recording)
     // Mute my microphone: offered for an Online call, and said in words while it is on.
     const mute = state.mute || {}
@@ -74,10 +76,12 @@
       show('mute-ready-block', Boolean(state.signedIn && mute.available))
       el('mute-ready').textContent = muted ? 'Unmute my microphone' : 'Mute my microphone'
       el('mute-ready').setAttribute('aria-pressed', String(muted))
+      // One line before Start: the sentence in fewer words (app.js) when muted, else how to
+      // mute during the call, so the line is never an empty band.
       show('mute-ready-note', Boolean(state.signedIn && mute.available))
-      el('mute-ready-note').classList.toggle('quiet', !muted)
-      // One line before Start: the sentence in fewer words (app.js), kept whole.
-      el('mute-ready-note').textContent = muted ? mute.short || mute.text || '' : ''
+      el('mute-ready-note').classList.remove('quiet')
+      el('mute-ready-note').textContent = muted ? mute.short || mute.text || ''
+        : state.muteShortcut ? `${state.muteShortcut} mutes during the call.` : 'You can also mute during the call.'
       const recent = el('recent')
       recent.replaceChildren()
       for (const item of state.recent || []) {
@@ -148,6 +152,8 @@
 
   // The window is as tall as the page: told whenever the page changes, and again after each
   // state is drawn (a hidden window is not always told that its page resized).
+  // As tall as the page: never more than the popover can be on its screen, because the lists
+  // in the middle are held to that (render) and scroll past it.
   const fit = () => api.size(Math.ceil(document.body.getBoundingClientRect().height))
   new ResizeObserver(fit).observe(document.body)
   const draw = (state) => { render(state); fit() }
