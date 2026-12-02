@@ -3,6 +3,15 @@
    identical to its copy). */
 .upcoming-list { list-style: none; margin: 0; padding: 0; }
 .up-row:hover, .up-row:active { background: none; }
+/* The title has the whole row; when and Record share the line under it. */
+.up-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 9px; row-gap: 1px; align-items: center; }
+.up-row .txt { display: contents; }
+.up-row .t { grid-column: 1 / -1; }
+.up-row .m { grid-column: 1; align-self: start; }
+/* Record sits beside the time and below the title; hidden while recording, the time stays
+   right under the title either way. */
+.up-row .btn { align-self: start; }
+.up-row .btn { grid-column: 2; grid-row: 2; }
 .up-row .btn { height: 26px; padding: 0 10px; }
 html.win .up-row .btn { height: 28px; }
 /* One recording at a time: the buttons go while one runs. */

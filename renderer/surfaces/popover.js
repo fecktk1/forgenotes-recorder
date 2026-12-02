@@ -30,12 +30,29 @@
     state = next
     const recording = Boolean(state.recording)
     show('ready', !recording)
+    // The most the popover can be on its screen (shell.js): past it the lists scroll.
+    el('ready').style.maxHeight = state.popoverMax ? `${Math.max(160, state.popoverMax - 28)}px` : ''
     show('live', recording)
+    // Mute my microphone: offered for an Online call, and said in words while it is on.
+    const mute = state.mute || {}
+    const muted = Boolean(mute.available && mute.muted)
     if (recording) {
       el('title').textContent = state.title || 'Untitled meeting'
       el('timer').textContent = state.timer
       el('mode-text').textContent = state.mode === 'room' ? 'In person' : 'Online call'
-      el('state-text').textContent = state.paused ? 'Paused' : 'Saved every minute'
+      el('state-text').textContent = state.paused ? 'Paused' : muted ? 'Microphone muted' : 'Saved every minute'
+      el('lv-mic-label').textContent = muted ? 'Microphone muted' : 'You'
+      el('lv-mic-label').classList.toggle('bad', muted)
+      el('lv-mic-block').classList.toggle('muted', muted)
+      show('mute', Boolean(mute.available))
+      el('mute').textContent = muted ? 'Unmute microphone' : 'Mute microphone'
+      el('mute').setAttribute('aria-pressed', String(muted))
+      el('mute').title = state.muteKey || ''
+      // The sentence keeps its room for the whole of a call recording, said or not, so muting
+      // and unmuting never move Stop or Mute under the pointer.
+      show('mute-note', Boolean(mute.available))
+      el('mute-note').classList.toggle('quiet', !muted)
+      el('mute-note').textContent = muted ? mute.text || '' : ''
       el('lv-mic').style.width = `${Math.min(100, (state.levels && state.levels.mic) || 0)}%`
       const system = state.levels && state.levels.system
       show('sys-block', system !== null && system !== undefined)
@@ -56,6 +73,15 @@
       el('go').disabled = false
       el('mode-online').classList.toggle('on', state.mode !== 'room')
       el('mode-room').classList.toggle('on', state.mode === 'room')
+      show('mute-ready-block', Boolean(state.signedIn && mute.available))
+      el('mute-ready').textContent = muted ? 'Unmute my microphone' : 'Mute my microphone'
+      el('mute-ready').setAttribute('aria-pressed', String(muted))
+      // One line before Start: the sentence in fewer words (app.js) when muted, else how to
+      // mute during the call, so the line is never an empty band.
+      show('mute-ready-note', Boolean(state.signedIn && mute.available))
+      el('mute-ready-note').classList.remove('quiet')
+      el('mute-ready-note').textContent = muted ? mute.short || mute.text || ''
+        : state.muteShortcut ? `${state.muteShortcut} mutes during the call.` : 'You can also mute during the call.'
       const recent = el('recent')
       recent.replaceChildren()
       for (const item of state.recent || []) {
@@ -118,12 +144,16 @@
   el('all').onclick = () => api.command({ type: 'recordings' })
   el('settings').onclick = () => api.command({ type: 'settings' })
   el('pause').onclick = () => api.command({ type: 'pause' })
+  el('mute').onclick = () => api.command({ type: 'mute' })
+  el('mute-ready').onclick = () => api.command({ type: 'mute' })
   el('stop').onclick = () => api.command({ type: 'stop' })
   el('keep').onclick = () => api.command({ type: 'keep' })
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') api.command({ type: 'hide' }) })
 
   // The window is as tall as the page: told whenever the page changes, and again after each
   // state is drawn (a hidden window is not always told that its page resized).
+  // As tall as the page: never more than the popover can be on its screen, because the lists
+  // in the middle are held to that (render) and scroll past it.
   const fit = () => api.size(Math.ceil(document.body.getBoundingClientRect().height))
   new ResizeObserver(fit).observe(document.body)
   const draw = (state) => { render(state); fit() }

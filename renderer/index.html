@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https:; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https:; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
     <title>ForgeNotes Recorder</title>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="styles.css" />
@@ -223,6 +223,17 @@
                 </div>
               </div>
 
+              <div id="live-panel" class="live-panel hidden">
+                <div class="live-head">
+                  <span class="live-title">Live captions</span>
+                  <span id="live-state" class="live-state"></span>
+                  <button id="live-toggle" class="btn link" type="button">Turn off</button>
+                </div>
+                <div id="live-scroll" class="live-scroll">
+                  <p id="live-text" class="live-text"></p>
+                </div>
+                <button id="live-latest" class="live-latest hidden" type="button">Latest</button>
+              </div>
             </div>
           </section>
         </section>
@@ -280,6 +291,11 @@
                 <div class="txt"><b>Upload as soon as I stop</b></div>
                 <input id="auto-upload" type="checkbox" />
               </label>
+              <!-- Live captions (transcriber.js): the panel's Turn off, and the way back on. -->
+              <label class="set">
+                <div class="txt"><b>Live captions while recording</b><span>Made on this computer and never saved.</span></div>
+                <input id="live-captions" type="checkbox" checked />
+              </label>
             </div>
             <p id="silence-message" class="hint hidden" role="status"></p>
             <p id="silence-load-failed" class="hint hidden"><span id="silence-load-text"></span>
@@ -301,6 +317,23 @@
               </label>
             </div>
             <p class="hint">Uses the calendar connected to your ForgeNotes account on the web. ForgeNotes reminds you and records on this computer.</p>
+          </section>
+
+          <!-- Mute my microphone (app.js, mic-mute.js; the chosen shortcut is held by shell.js
+               while a call is recorded). -->
+          <section class="group">
+            <h3>Microphone</h3>
+            <div class="list">
+              <label class="set">
+                <div class="txt"><b>Start with my microphone muted</b><span>Online calls only. Call audio still records.</span></div>
+                <input id="start-muted" type="checkbox" />
+              </label>
+              <label class="set">
+                <div class="txt"><b>Mute shortcut</b><span id="mute-key-status">Works from any app during a call.</span></div>
+                <select id="mute-key-choice" aria-label="Mute shortcut"></select>
+              </label>
+            </div>
+            <p id="mute-key-note" class="hint hidden">Another app that uses the same keys can take them. If the shortcut does nothing, choose the other one.</p>
           </section>
 
           <section class="group">
@@ -345,6 +378,9 @@
 
         <!-- What the recorder has to say about the recording in hand, in plain words. -->
         <div class="notices">
+          <!-- Mute my microphone (app.js): said in words while it is on, and before Start when the
+               next recording begins muted. -->
+          <p id="mute-state" class="mute-state hidden" role="status"></p>
           <div id="silence-question" class="silence-question hidden" role="alert">
             <p id="silence-question-text"></p>
             <button id="silence-keep" class="btn primary" type="button">Keep recording</button>
@@ -353,6 +389,8 @@
             be played. Recording continues: let people know yourself.</p>
           <p id="capture-note" class="msg hidden" role="status"></p>
           <p id="stop-note" class="msg hidden" role="status"></p>
+          <!-- Live captions turned off during a recording: where to turn them back on. -->
+          <p id="live-off-note" class="msg hidden" role="status">Live captions are off. Turn them back on in Settings, under Recording.</p>
           <p id="status" class="msg hidden"></p>
           <a id="open-link" class="btn link hidden" href="#">Open in ForgeNotes</a>
         </div>
@@ -364,6 +402,8 @@
             <button id="stop-btn" class="hidden" type="button" aria-label="Stop and save" title="Stop and save">Stop and save</button>
             <button id="pause-btn" class="hidden" type="button">Pause</button>
           </div>
+          <!-- Online call only: the microphone stops being recorded, the call audio goes on. -->
+          <button id="mute-btn" class="mute-btn hidden" type="button" aria-pressed="false">Mute microphone</button>
           <p id="consent-copy" class="foot-label">Get consent first. ForgeNotes announces it when you start.</p>
         </footer>
       </main>
@@ -371,9 +411,12 @@
 
     <script src="capture-clock.js"></script>
     <script src="silence.js"></script>
+    <script src="mic-mute.js"></script>
     <script src="sign-in-errors.js"></script>
     <script src="product-analytics.js"></script>
     <script src="app.js"></script>
+    <script src="caption-tail.js"></script>
     <script src="layout.js"></script>
+      <script type="module" src="transcriber.js"></script>
   </body>
 </html>

@@ -9,6 +9,8 @@
 //   - the application and tray menus, with Check for Updates;
 //   - a quick note: a shortcut that works from any app opens a small panel, Enter keeps
 //     the note on this computer (notes-outbox.js) and the recorder page uploads it;
+//   - a shortcut that mutes and unmutes the microphone from any app, held only while an
+//     Online call is being recorded;
 //   - closing the window hides it, so a recording is never ended by a stray click.
 // The popover and the bar are separate pages with their own tiny preload
 // (preload-surface.js). They are shown the recorder's state and can ask for a handful of
@@ -25,7 +27,7 @@ const IS_MAC = process.platform === 'darwin'
 const SURFACE_DIR = path.join(__dirname, 'renderer', 'surfaces')
 const STORE_PAGE = 'ms-windows-store://pdp/?productid=9P45688V8XJJ' // ForgeNotes in the Microsoft Store
 // What a surface may ask for. Anything else is dropped.
-const TO_RECORDER = new Set(['start', 'stop', 'pause', 'mode', 'keep', 'captions', 'title'])
+const TO_RECORDER = new Set(['start', 'stop', 'pause', 'mute', 'mode', 'keep', 'captions', 'title'])
 const TO_SHELL = new Set(['recordings', 'settings', 'open', 'updates', 'hide', 'quit', 'new-note', 'note', 'open-note'])
 // Links other things on this computer can open: forgenotes-recorder://note/new (the quick
 // note panel) and forgenotes-recorder://note/<id> (that note, in the browser). The macOS
@@ -71,9 +73,18 @@ function cleanMeetingList(value) {
   return list
 }
 const STOP_FOR_QUIT_MS = 20000
+// The floating bar's width, and the most it may ask for (bar.js asks for room for a title).
+const BAR_WIDTH = 440
+const BAR_WIDTH_MAX = 640
 // The quick note shortcut: the first of these the system lets the app have. Another app
 // may already hold one (a shortcut belongs to whoever asked first).
 const NOTE_KEYS = IS_MAC ? ['Control+Alt+N', 'Control+Alt+Command+N'] : ['Alt+Shift+N', 'Control+Alt+Shift+N']
+// The mute shortcut: the person chooses the usual one, the other one, or none, in Settings.
+// Held only while an Online call is being recorded (an In person recording has nothing to
+// mute), so the keys are free for other apps the rest of the time. There is no automatic
+// fallback: macOS reports a registration as made even when another app takes the keys, so
+// "it worked" cannot be known here. Windows does report a refusal, and it is said in words.
+const MUTE_KEYS = IS_MAC ? ['Control+Alt+M', 'Control+Alt+Command+M'] : ['Alt+Shift+M', 'Control+Alt+Shift+M']
 const NOTE_SEND_MS = 45000 // how long one upload may take before it is tried again
 const NOTE_RETRY_MS = 60000
 
@@ -146,6 +157,10 @@ function createShell(options) {
   const notes = () => outbox || (outbox = createOutbox(path.join(app.getPath('userData'), 'notes-outbox.json')))
   let quitting = false
   let state = { signedIn: false, recording: false, paused: false, timer: '00:00', recent: [], count: 0 }
+  let muteKey = null // the mute shortcut the system gave the app for this recording, or null
+  let muteRefused = false // this recording asked for the chosen one and the system refused it
+  let muteChoice = 'usual' // what the person chose: 'usual', 'other' or 'off'
+  let menuShape = '' // what the menus were last built for
 
   const mainWindow = () => { const w = getMainWindow(); return w && !w.isDestroyed() ? w : null }
   const alive = (w) => Boolean(w) && !w.isDestroyed()
@@ -231,7 +246,7 @@ function createShell(options) {
     if (typeof options.meetings !== 'function') return []
     try { return cleanMeetingList(options.meetings()) } catch { return [] }
   }
-  const shared = () => ({ ...state, notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) }, meetings: state.signedIn ? meetings() : [] })
+  const shared = () => ({ ...state, muteKey: keyLabel(muteKey), muteShortcut: keyLabel(chosenMuteKey()), popoverMax: popoverMaxHeight(), notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) }, meetings: state.signedIn ? meetings() : [] })
   function broadcast() {
     const next = shared()
     for (const w of surfaces()) w.webContents.send('surface:state', next)
@@ -254,12 +269,25 @@ function createShell(options) {
     }
   }
 
+  // The work area of the screen the popover opens on (tests may stand in a smaller one).
+  let testArea = null
+  function popoverArea() {
+    if (testArea) return testArea
+    const icon = tray ? tray.getBounds() : null
+    const at = icon && icon.width ? { x: icon.x, y: icon.y } : screen.getCursorScreenPoint()
+    return screen.getDisplayNearestPoint(at).workArea
+  }
+  // The most the popover may be: its screen's work area, less a margin. Past that the page's
+  // middle lists scroll (popover.js), so nothing in it is ever out of reach.
+  const POPOVER_MARGIN = 24
+  const popoverMaxHeight = () => Math.max(200, popoverArea().height - POPOVER_MARGIN)
+
   // The popover hangs from the icon: under the menu bar on macOS, above the tray on Windows.
   function placePopover() {
     if (!alive(popover) || !tray) return
     const icon = tray.getBounds()
     const [width, height] = popover.getSize()
-    const area = screen.getDisplayNearestPoint({ x: icon.x, y: icon.y }).workArea
+    const area = popoverArea()
     let x = Math.round(icon.x + icon.width / 2 - width / 2)
     let y = icon.y < area.y + area.height / 2 ? icon.y + icon.height + 6 : icon.y - height - 12
     if (!icon.width) { x = area.x + area.width - width - 8; y = IS_MAC ? area.y + 4 : area.y + area.height - height - 8 }
@@ -273,6 +301,7 @@ function createShell(options) {
     if (!alive(popover)) {
       popover = surfaceWindow('popover.html', { mac: 'popover' }, { width: 300, height: 300, movable: false })
       popover.on('blur', () => { if (alive(popover) && !popover.webContents.isDevToolsOpened()) popover.hide() })
+      for (const name of ['show', 'hide', 'move', 'resize']) popover.on(name, syncBar)
       popover.once('ready-to-show', () => { placePopover(); popover.show() })
       return
     }
@@ -283,17 +312,25 @@ function createShell(options) {
 
   // The bar is there while a recording runs and the recorder window is not what the person
   // is looking at. It never takes the keyboard away from the call.
+  // Do two windows' rectangles share any pixel?
+  const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+  // The popover is open where the bar is: the bar steps aside (hidden, not moved) until the
+  // popover closes, so neither covers the other and no control moves under the pointer.
+  const popoverOverBar = () => alive(popover) && popover.isVisible() && alive(bar) && overlaps(popover.getBounds(), bar.getBounds())
   function syncBar() {
     const w = mainWindow()
     const inFront = Boolean(w) && w.isVisible() && !w.isMinimized() && w.isFocused()
-    const wanted = Boolean(state.recording) && !inFront && !quitting
+    const wanted = Boolean(state.recording) && !inFront && !quitting && !popoverOverBar()
     if (!wanted) { if (alive(bar) && bar.isVisible()) bar.hide(); return }
     if (!alive(bar)) {
-      bar = surfaceWindow('bar.html', { mac: 'hud', win: 'plain' }, { width: 380, height: 44, focusable: !IS_MAC })
+      // Wide enough for the clock, the name and every button (Mute or Unmute, Pause or Resume,
+      // Stop). With Captions as well, bar.js asks for more, so that a title such as "Untitled
+      // meeting" still shows whole (see surface:size).
+      bar = surfaceWindow('bar.html', { mac: 'hud', win: 'plain' }, { width: BAR_WIDTH, height: 44, focusable: !IS_MAC })
       barPlaced = false
       bar.setAlwaysOnTop(true, 'floating')
       if (IS_MAC) bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-      bar.once('ready-to-show', () => { placeBar(); if (state.recording) bar.showInactive() })
+      bar.once('ready-to-show', () => { placeBar(); if (state.recording && !popoverOverBar()) bar.showInactive() })
       return
     }
     if (!bar.isVisible()) { placeBar(); bar.showInactive() }
@@ -371,6 +408,86 @@ function createShell(options) {
     buildMenus()
     broadcast()
     return noteKeyStatus({ ok: true })
+  })
+
+  // ---------------------------------------------------------------- mute shortcut
+  // The chosen keys are asked for when an Online call recording starts (state.mute.available)
+  // and let go at Stop. Returns true when what Settings shows has changed.
+  const MUTE_CHOICES = ['usual', 'other', 'off']
+  const muteChoiceFile = () => path.join(app.getPath('userData'), 'mute-shortcut.json')
+  function readMuteChoice() {
+    try {
+      const stored = JSON.parse(fs.readFileSync(muteChoiceFile(), 'utf8'))
+      return MUTE_CHOICES.includes(stored && stored.shortcut) ? stored.shortcut : 'usual'
+    } catch {
+      return 'usual'
+    }
+  }
+  const chosenMuteKey = () => (muteChoice === 'off' ? null : muteChoice === 'other' ? MUTE_KEYS[1] : MUTE_KEYS[0])
+  const muteWanted = () => Boolean(state.recording) && Boolean(state.mute && state.mute.available) && !quitting
+  function releaseMuteKey() {
+    const changed = Boolean(muteKey) || muteRefused
+    if (muteKey) { try { globalShortcut.unregister(muteKey) } catch { /* already gone */ } }
+    muteKey = null
+    muteRefused = false
+    return changed
+  }
+  function syncMuteKey() {
+    const wanted = muteWanted() ? chosenMuteKey() : null
+    if (!wanted) return releaseMuteKey()
+    if (muteKey === wanted || muteRefused) return false
+    releaseMuteKey()
+    let held = false
+    try {
+      // The quick note's own keys are never taken from it.
+      held = wanted !== noteKey && globalShortcut.register(wanted, pressMuteKey)
+    } catch {
+      held = false
+    }
+    if (held) muteKey = wanted
+    else {
+      muteRefused = true
+      void log(`mute: ${keyLabel(wanted)} was refused; the Mute button still works`)
+    }
+    return true
+  }
+  function pressMuteKey() {
+    if (muteWanted()) toRecorder({ type: 'mute' })
+  }
+  // What Settings shows: the choice, the keys of each, and whether this recording holds them.
+  const muteKeyStatus = (extra) => ({
+    choice: muteChoice,
+    usual: keyLabel(MUTE_KEYS[0]),
+    other: keyLabel(MUTE_KEYS[1]),
+    held: Boolean(muteKey),
+    key: muteKey || '',
+    label: keyLabel(muteKey),
+    refused: muteRefused,
+    chosen: keyLabel(chosenMuteKey()),
+    mac: IS_MAC,
+    ...extra,
+  })
+  function announceMuteKey() {
+    toRecorder({ type: 'mute-key', ...muteKeyStatus() })
+    buildMenus()
+    broadcast()
+  }
+  // request: nothing (read), or { set: 'usual' | 'other' | 'off' }.
+  options.handle('mute:shortcut', (event, request) => {
+    if (!isRecorderFrame(event.senderFrame)) return null
+    if (!request || request.set === undefined) return muteKeyStatus({ ok: true })
+    if (!MUTE_CHOICES.includes(request.set)) return muteKeyStatus({ ok: false, reason: 'invalid' })
+    muteChoice = request.set
+    try {
+      fs.writeFileSync(muteChoiceFile(), JSON.stringify({ shortcut: muteChoice }))
+    } catch (e) {
+      void log(`mute: shortcut choice not saved (${(e && e.message) || e})`)
+    }
+    // During a call recording the new keys are asked for at once.
+    releaseMuteKey()
+    syncMuteKey()
+    announceMuteKey()
+    return muteKeyStatus({ ok: true })
   })
 
   // ---------------------------------------------------------------- notes: list and links
@@ -485,11 +602,16 @@ function createShell(options) {
     if (text.length > 20000) return
     const wasRecording = state.recording
     state = JSON.parse(text)
+    const muted = Boolean(state.recording && state.mute && state.mute.muted)
     if (tray) {
-      if (IS_MAC) tray.setTitle(state.recording ? ` ${state.timer}` : '', { fontType: 'monospacedDigit' })
-      tray.setToolTip(state.recording ? `ForgeNotes: ${state.paused ? 'paused at' : 'recording'} ${state.timer}` : 'ForgeNotes')
+      if (IS_MAC) tray.setTitle(state.recording ? ` ${state.timer}${muted ? ' Muted' : ''}` : '', { fontType: 'monospacedDigit' })
+      const said = muted && state.mute.text ? ` ${state.mute.text}` : ''
+      tray.setToolTip(state.recording ? `ForgeNotes: ${state.paused ? 'paused at' : 'recording'} ${state.timer}.${said}` : 'ForgeNotes')
     }
-    if (wasRecording !== Boolean(state.recording)) { buildMenus(); if (state.recording) barPlaced = false }
+    if (wasRecording !== Boolean(state.recording) && state.recording) barPlaced = false
+    if (syncMuteKey()) toRecorder({ type: 'mute-key', ...muteKeyStatus() })
+    const shape = JSON.stringify([Boolean(state.recording), Boolean(state.paused), Boolean(state.mute && state.mute.available), muted, muteKey])
+    if (shape !== menuShape) buildMenus()
     broadcast()
     syncBar()
     sendNotes()
@@ -500,14 +622,32 @@ function createShell(options) {
   ipcMain.on('surface:size', (event, size) => {
     if (!isSurface(event)) return
     const window = BrowserWindow.fromWebContents(event.sender)
-    const height = Math.max(44, Math.min(640, Math.round(Number(size && size.height) || 0)))
+    const most = window === popover ? popoverMaxHeight() : 640
+    const height = Math.max(44, Math.min(most, Math.round(Number(size && size.height) || 0)))
     if (!window || !height) return
     const [width, current] = window.getSize()
-    if (current === height) return
+    // The bar's width follows what it asks for, only when that changes (Captions coming or
+    // going), never on mute or pause: those keep every control's size (bar.js).
+    let wanted = width
+    if (window === bar && Number(size && size.width) > 0) {
+      const asked = Math.max(BAR_WIDTH, Math.min(BAR_WIDTH_MAX, Math.ceil(Number(size.width))))
+      if (asked !== bar.__askedWidth) { bar.__askedWidth = asked; wanted = asked }
+    }
+    if (current === height && wanted === width) return
     // A window that cannot be resized by hand will not shrink from code either on Windows.
     window.setResizable(true)
-    window.setSize(width, height, false)
+    window.setSize(wanted, height, false)
     window.setResizable(false)
+    if (window === bar && wanted !== width) {
+      // Mute, Pause and Stop sit at the bar's right end: the bar grows and shrinks on its left,
+      // so they stay where they are on the screen. Only a bar that would leave the screen is
+      // moved back onto it.
+      const at = bar.getBounds()
+      const area = screen.getDisplayMatching(at).workArea
+      let x = at.x - (wanted - width)
+      x = Math.max(area.x, Math.min(x, area.x + area.width - at.width))
+      if (x !== at.x) bar.setPosition(x, at.y, false)
+    }
     if (window === popover) placePopover()
   })
 
@@ -631,10 +771,17 @@ function createShell(options) {
   // ---------------------------------------------------------------- menus
   function buildMenus() {
     const recording = Boolean(state.recording)
+    const muted = Boolean(recording && state.mute && state.mute.muted)
+    menuShape = JSON.stringify([recording, Boolean(state.paused), Boolean(state.mute && state.mute.available), muted, muteKey])
+    // The mute shortcut is the system-wide one: shown here, not registered a second time.
+    const mute = recording && state.mute && state.mute.available
+      ? [{ label: muted ? 'Unmute Microphone' : 'Mute Microphone', ...(muteKey ? { accelerator: muteKey, registerAccelerator: false } : {}), click: () => toRecorder({ type: 'mute' }) }]
+      : []
     const record = recording
       ? [
         { label: 'Stop and Save', click: () => toRecorder({ type: 'stop' }) },
         { label: state.paused ? 'Resume' : 'Pause', click: () => toRecorder({ type: 'pause' }) },
+        ...mute,
       ]
       : [{ label: 'New Recording', accelerator: 'CmdOrCtrl+N', click: () => showMain({ type: 'recordings' }) }]
     // The shortcut is the system-wide one: shown here, not registered a second time.
@@ -683,6 +830,7 @@ function createShell(options) {
     if (app.isPackaged) { try { app.setAsDefaultProtocolClient(LINK_SCHEME) } catch { /* links are a convenience */ } }
     app.on('before-quit', () => { quitting = true; syncBar() })
     noteChoice = readNoteChoice()
+    muteChoice = readMuteChoice()
     // The person's own shortcut may have been taken by another app since: the default then.
     if (!claimNoteKey(noteChoice) && noteChoice !== 'default') claimNoteKey('default')
     if (!noteKey && noteChoice !== 'off') void log('note: no shortcut could be registered; New Note is in the menus')
@@ -728,6 +876,10 @@ function createShell(options) {
     // For tests.
     state: () => state,
     windows: () => ({ popover: alive(popover) ? popover : null, bar: alive(bar) ? bar : null, note: alive(note) ? note : null }),
+    BAR_WIDTH,
+    BAR_WIDTH_MAX,
+    // Tests: stand in a work area for the popover's screen (null for the real one).
+    setTestWorkArea: (area) => { testArea = area || null; if (alive(popover)) popover.webContents.send('surface:state', shared()) },
     togglePopover,
     showNote,
     notes: () => notes().list(),
@@ -736,6 +888,10 @@ function createShell(options) {
     // Tests replace what opens a web page, so nothing leaves the test.
     setOpener: (fn) => { openExternal = fn },
     noteKey: () => noteKey,
+    muteKey: () => muteKey,
+    muteKeyStatus,
+    pressMuteKey,
+    MUTE_KEYS,
     trayMenu: () => (tray && tray.__menu) || null,
   }
   // Development and tests only: a way to reach the shell from a script that started main.js.

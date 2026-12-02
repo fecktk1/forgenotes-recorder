@@ -313,9 +313,68 @@
     ask()
   }
 
+  // ---------------------------------------------------------------- mute shortcut
+  // A shortcut from any app mutes and unmutes the microphone while a call is recorded. The
+  // person chooses it in Settings: the usual keys, the other keys, or none. main (shell.js)
+  // asks the system for the chosen keys when such a recording starts and lets them go at Stop,
+  // and never switches to other keys by itself.
+  const muteBtn = el('mute-btn')
+  const muteChoice = el('mute-key-choice')
+  const MUTE_REST = 'Works from any app during a call.'
+  function drawMuteKey(status) {
+    if (!status || !muteChoice) return
+    const options = [['usual', status.usual], ['other', status.other], ['off', 'Off']]
+    if (muteChoice.options.length !== options.length) {
+      muteChoice.replaceChildren(...options.map(([value, label]) => { const o = document.createElement('option'); o.value = value; o.textContent = label; return o }))
+    }
+    muteChoice.value = status.choice
+    el('mute-key-status').textContent = status.choice === 'off' ? 'Off. The Mute button still works.'
+      : status.refused ? `${status.chosen} is in use by another app. Choose the other shortcut.`
+        : MUTE_REST
+    // macOS reports keys as given even when another app takes them, so the app cannot tell.
+    el('mute-key-note').classList.toggle('hidden', !status.mac)
+    muteBtn.title = status.held ? status.label : ''
+  }
+  if (muteChoice && window.desktop && window.desktop.muteShortcut) {
+    const askMuteKey = (set) => Promise.resolve().then(() => window.desktop.muteShortcut(set === undefined ? undefined : { set })).then(drawMuteKey)
+      .catch(() => { el('mute-key-status').textContent = 'Could not change the shortcut. Try again.' })
+    muteChoice.addEventListener('change', () => askMuteKey(muteChoice.value))
+    askMuteKey()
+  }
+  // Mute keeps one width whatever it says (measured once, with each of its words, as soon as
+  // it is first shown), so pressing it never moves it from under the pointer.
+  function steadyMute() {
+    if (muteBtn.dataset.steady || !muteBtn.getClientRects().length) return
+    const said = muteBtn.textContent
+    const pressed = muteBtn.getAttribute('aria-pressed')
+    let widest = 0
+    for (const [label, on] of [['Mute microphone', 'false'], ['Unmute microphone', 'true']]) {
+      muteBtn.textContent = label
+      muteBtn.setAttribute('aria-pressed', on)
+      widest = Math.max(widest, muteBtn.getBoundingClientRect().width)
+    }
+    muteBtn.textContent = said
+    muteBtn.setAttribute('aria-pressed', pressed)
+    if (widest > 0) { muteBtn.style.minWidth = `${Math.ceil(widest)}px`; muteBtn.dataset.steady = '1' }
+  }
+  if (window.ResizeObserver) new ResizeObserver(steadyMute).observe(muteBtn)
+
   // ---------------------------------------------------------------- the other surfaces
   // One snapshot of the recorder, sent to main whenever it changes (at most every 120 ms).
   // The popover and the floating bar draw it; neither can touch a recording directly.
+  // A saved recording in a few words, for the popover: when, then how long. The list says the
+  // day in its headings and only the time on a row of today or yesterday; away from the
+  // headings the day has to be in the row: today the time, yesterday "Yesterday", this week the
+  // weekday, earlier the date (the list's own words for those).
+  function rowFacts(li) {
+    const facts = li.querySelector('.m').textContent
+    let head = li.previousElementSibling
+    while (head && !head.classList.contains('group-head')) head = head.previousElementSibling
+    if (!head || head.textContent !== 'Yesterday') return facts
+    const parts = facts.split(' · ')
+    return ['Yesterday', ...parts.slice(1)].join(' · ')
+  }
+
   let lastSent = ''
   let publishTimer = null
   function snapshot() {
@@ -335,13 +394,22 @@
       device: deviceState,
       levels: { mic: Math.round(level('meter-mic')), system: shown(el('meter-system-row')) ? Math.round(level('meter-system')) : null },
       callAudio: recording && cap ? { text: cap.textContent, bad: cap.classList.contains('bad') } : null,
-      captions: captions ? { on: shown(captions), text: (el('live-text').textContent || '').slice(-280) } : null,
+      // The end of the captions, starting at a sentence or a whole word (caption-tail.js).
+      captions: captions ? { on: shown(captions), text: window.FnCaptionTail ? window.FnCaptionTail.captionTail(el('live-text').textContent) : (el('live-text').textContent || '').slice(-280) } : null,
       question: shown(question) ? el('silence-question-text').textContent : '',
+      // Mute my microphone: offered (Online call), on, and the sentence that says so.
+      mute: {
+        available: body.classList.contains('is-signed') && shown(muteBtn),
+        muted: shown(muteBtn) && muteBtn.getAttribute('aria-pressed') === 'true',
+        text: shown(el('mute-state')) ? el('mute-state').textContent : '',
+        // The same, in one line, for the popover before Start (app.js sets it).
+        short: shown(el('mute-state')) ? el('mute-state').dataset.short || '' : '',
+      },
       status: shown(status) ? { text: status.textContent.slice(0, 200), kind: (status.className.match(/\b(error|warn|ok|busy)\b/) || ['busy'])[0] } : null,
       recent: [...el('pending-list').querySelectorAll('li[data-local-id]')].slice(0, 3).map((li) => ({
         id: li.dataset.localId,
         title: li.querySelector('.t').textContent,
-        facts: li.querySelector('.m').textContent,
+        facts: rowFacts(li),
       })),
     }
   }
@@ -356,7 +424,8 @@
       window.desktop.publishShellState(state)
     }, 120)
   }
-  for (const id of ['status', 'silence-question', 'live-panel', 'cap-system']) watch(el(id), { ...CLASS, ...TEXT }, publish)
+  for (const id of ['status', 'silence-question', 'live-panel', 'cap-system', 'mute-state']) watch(el(id), { ...CLASS, ...TEXT }, publish)
+  watch(muteBtn, { attributes: true, attributeFilter: ['class', 'aria-pressed'] }, publish)
   watch(el('live-text'), TEXT, publish)
   el('title').addEventListener('input', publish)
   el('mic').addEventListener('change', publish)
@@ -369,6 +438,8 @@
       if (type === 'start') { if (!body.classList.contains('is-recording')) press('start-btn') }
       else if (type === 'stop') press('stop-btn')
       else if (type === 'pause') press('pause-btn')
+      else if (type === 'mute') press('mute-btn')
+      else if (type === 'mute-key') drawMuteKey(command)
       else if (type === 'mode') press(command.mode === 'room' ? 'mode-room' : 'mode-online')
       else if (type === 'keep') press('silence-keep')
       else if (type === 'captions') press('live-toggle')
@@ -382,6 +453,7 @@
 
   // ---------------------------------------------------------------- for app.js
   window.fnLayout = {
+    rowFacts,
     showDetail: (title) => setView('detail', title),
     closeDetail: () => { if (body.dataset.view === 'detail') setView(window.innerWidth < 620 ? 'recordings' : 'record') },
     changed: publish,

@@ -2,6 +2,48 @@
 
 This repository ships Windows only. macOS ships separately from `fecktk1/forgenotes-recorder-mac`.
 
+## Version 1.6.0 (not released)
+
+Stacked on 1.5.0 (Mute my microphone).
+
+- **Live captions** while recording, made on this computer: Whisper base.en on WebGPU (transformers.js 3.8.1), from a merged copy of the microphone and the call audio every 5 seconds. A preview only: nothing is stored or uploaded and the server transcript stays the one that counts. The model (about 80 MB) is downloaded once from huggingface.co and cached. The same feature as the macOS app, with its fix that loads the speech engine from inside the app (the page's Content-Security-Policy refuses cdn.jsdelivr.net): `script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https:`.
+- Unavailable (said in the panel, nothing downloaded) without WebGPU or where Windows offers no graphics adapter; any failure stops the captions with a sentence and never touches the recording.
+- Muted, the captions hear only the call; muted with no call audio they say there is nothing to caption. Pause captions what was said up to it. Silence is not transcribed, and what Whisper writes for music or a quiet room ("[Music]", "(upbeat music)", "you you you", "Thank you.") is left out. Each chunk ends at a quiet moment, and the first words of a recording are kept while the model loads.
+- The panel follows the newest words unless you scroll up (Latest brings it back). Turn off in the panel says where to turn them back on: **Live captions while recording** in Settings > Recording.
+- Packaging: only `transformers.min.js` and ONNX Runtime's `.mjs` and `.wasm` from `@huggingface/transformers/dist` ship; onnxruntime-node, onnxruntime-web, onnxruntime-common, sharp and @img are left out. `sharp` is pinned to 0.35.5 (as in the macOS app) for GHSA-f88m-g3jw-g9cj, GHSA-rgj7-g3m4-5g8c and GHSA-wq5f-xc86-pv6w in 0.34.x; it does not ship.
+
+Notes for the GitHub release (paste-ready):
+
+```
+ForgeNotes Recorder 1.6.0 for Windows
+
+- Live captions while you record, made on this computer. Nothing is uploaded or kept, and your transcript still arrives after upload as before. The first time, ForgeNotes downloads the speech model (about 80 MB).
+- Needs a graphics card that supports WebGPU. Without one, the window says captions are unavailable and recording works as always.
+- Turn captions off in the window, or in Settings > Recording.
+```
+
+## Version 1.5.0 (not released)
+
+- **Mute my microphone** for Online call recordings: the call audio keeps recording while nothing from your microphone is saved. In the window, the tray popover and the floating bar, one click either way, and Alt+Shift+M from any app during a call recording. Settings > Microphone chooses Alt+Shift+M, Ctrl+Alt+Shift+M or Off; the app never switches by itself. Every surface says "Microphone muted. Call audio is still recording." ("Nothing is being recorded." when the call audio could not be captured).
+- **Start with my microphone muted** in Settings > Microphone (off by default), for every Online call recording, calendar ones included.
+- In person recordings have no mute (Pause is there for that).
+- The floating bar shows the meeting's title again during an Online call, and steps aside (hidden, not moved) while the popover is open over it. Before Start, the muted line promises call audio only when the device check has it.
+- The window opens at 860 x 680 and is never less than 680 high, so the record pane shows its controls, the muted sentence, call-audio guidance and three lines of captions at once; a window saved smaller is raised at launch. Settings captions take a second line instead of being cut. With live captions on, the floating bar widens so a title such as "Untitled meeting" still shows whole. While call audio is still starting or being checked, the muted line makes no claim about it.
+- Popover and bar polish: meeting titles have the row (Record is a normal button), recent recordings say their day, the line kept before Start is one line, the floating bar grows for a meeting title (up to 640 px, on its left), and captions under the bar start at a sentence or a whole word. Settings captions never leave a word alone on their last line.
+- Muting or unmuting never moves a button: the popover keeps room for the muted sentence during a call, and Mute and Pause keep one width whatever they say. The floating bar is a little wider, and its label is said whole or not at all. While muted with no call audio, no warning says the microphone is being recorded. The sign-in screen never mentions starting muted.
+- The microphone track is disabled, not closed: it records digital silence on the recording's clock, and both tracks start a new segment at each mute and unmute. Stop on silence listens to the call while muted and stands still when muted with no call audio.
+- The muted stretches are kept with the recording (they survive a crash) and sent as `mic_muted_spans` with finalize, `[]` when never muted. No other request changes.
+- New shared file `renderer/mic-mute.js` (tested by `scripts/test-mic-mute.cjs`, and in the real app by `scripts/test-mute-runtime.cjs`).
+
+Notes for the GitHub release (paste-ready):
+
+```
+ForgeNotes Recorder 1.5.0 for Windows
+
+- Mute your microphone during an online call: the call audio keeps recording and nothing from your microphone is saved. Use the Mute button in the window, the tray or the floating bar, or press Alt+Shift+M from any app.
+- Optional: start every online call with your microphone muted. Turn it on in Settings > Microphone.
+```
+
 ## Version 1.4.0 (not released)
 
 - **Meeting reminders from your calendar.** For a signed-in account with a connected calendar (Pro), a notification a minute before a meeting with other people asks "<title> is starting. Record?". **Record** starts an Online call recording titled after the meeting. Declined, all-day, solo and already-recorded meetings are skipped, each meeting is asked about once, and nothing is asked while recording. Settings > Calendar turns it off.

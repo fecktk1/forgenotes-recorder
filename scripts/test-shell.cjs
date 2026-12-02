@@ -100,6 +100,38 @@ app.whenReady().then(async () => {
   assert.equal(shell.windows().bar, null, 'no bar while nothing is recording')
   step('ready: the recorder reports its state and the popover offers Record')
 
+  // ---- the next meetings in the popover: each title has the row, Record is a button of its own
+  const calendar = global.__forgenotesCalendar
+  if (calendar) {
+    const upcomingWas = calendar.upcoming
+    const soon = (minutes) => new Date(Date.now() + minutes * 60000).toISOString()
+    calendar.upcoming = () => [
+      { key: 'm1', title: 'Standup', at: soon(5), now: false },
+      { key: 'm2', title: 'Customer onboarding call', at: soon(65), now: false },
+      { key: 'm3', title: 'Quarterly partnership planning sync with the resort operations and regional marketing teams', at: soon(125), now: false },
+    ]
+    shell.refresh()
+    await until('the meetings in the popover', async () => (await run(popover, `document.querySelectorAll('#meetings .meeting').length`)) === 3)
+    const rows = await run(popover, `[...document.querySelectorAll('#meetings .meeting')].map((row) => {
+      const n = row.querySelector('.n'); const go = row.querySelector('button')
+      const style = getComputedStyle(go)
+      return { title: n.textContent, width: n.clientWidth, whole: n.scrollWidth <= n.clientWidth + 1, row: row.clientWidth,
+        go: { width: go.getBoundingClientRect().width, border: style.borderTopWidth, radius: style.borderTopLeftRadius, background: style.backgroundColor, text: go.textContent } }
+    })`)
+    const other = await run(popover, `(() => { const b = document.createElement('button'); b.className = 'b small'; b.textContent = 'Record'; document.body.append(b); const s = getComputedStyle(b); const out = { width: b.getBoundingClientRect().width, border: s.borderTopWidth, radius: s.borderTopLeftRadius, background: s.backgroundColor }; b.remove(); return out })()`)
+    for (const row of rows) {
+      assert.ok(row.width >= row.row * 0.4, `"${row.title}" has the row's width (${row.width} of ${row.row} px)`)
+      assert.deepEqual({ width: Math.round(row.go.width), border: row.go.border, radius: row.go.radius, background: row.go.background }, { width: Math.round(other.width), border: other.border, radius: other.radius, background: other.background }, 'Record looks like any other small Record button')
+      assert.equal(row.go.text, 'Record')
+    }
+    assert.equal(rows[0].whole && rows[1].whole, true, 'ordinary titles are shown whole')
+    assert.equal(rows[2].whole, false, 'only a title too long for the row is cut')
+    calendar.upcoming = upcomingWas
+    shell.refresh()
+    await until('the meetings to go', async () => (await run(popover, `document.querySelectorAll('#meetings .meeting').length`)) === 0)
+    step('the popover lists meetings with their titles at the row\'s width and Record as a button')
+  }
+
   // ---- a surface sets the mode and the title, and starts
   await run(popover, `window.surface.command({ type: 'mode', mode: 'room' }); window.surface.command({ type: 'title', title: 'Shell test meeting' }); true`)
   await until('the mode to change', () => shell.state().mode === 'room')
@@ -111,7 +143,14 @@ app.whenReady().then(async () => {
   assert.equal(await text(popover, 'title'), 'Shell test meeting')
   await until('the popover clock to run', async () => /^\d\d:\d\d$/.test(await text(popover, 'timer')) && (await text(popover, 'timer')) !== '00:00')
   await until('the popover to fit its shorter page', () => fitted(popover))
-  step('a surface starts a recording; an unknown command is ignored; the popover follows')
+  // In person: one microphone and nothing else, so there is nothing to mute.
+  assert.equal(shell.state().mute.available, false)
+  assert.equal(await shown(popover, 'mute'), false, 'no Mute in the popover for an In person recording')
+  assert.equal(shell.muteKey(), null, 'no mute shortcut is held for an In person recording')
+  await run(popover, `window.surface.command({ type: 'mute' }); true`)
+  await sleep(300)
+  assert.equal(await run(main, 'rec.mute.muted()'), false, 'asking to mute an In person recording does nothing')
+  step('a surface starts a recording; an unknown command is ignored; the popover follows; In person has no mute')
 
   // ---- the bar: only while recording, and only when the main window is not in front
   // In front, the recorder window shows everything itself: no bar. Out of sight, the bar.
@@ -156,6 +195,236 @@ app.whenReady().then(async () => {
   assert.equal(saved.length, 1)
   assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'recordings', saved[0], 'meta.json'), 'utf8')).state, 'saved')
   step('stop from the popover saves the recording; the bar goes and the popover lists it')
+
+  // ---- an Online call: mute from the popover, the bar, the menus and the shortcut
+  // Where each control is on the screen: the window's place plus the control's place in it.
+  const screenRect = async (window, id) => {
+    const box = await run(window, `(() => { const b = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return [b.left, b.top, b.width, b.height] })()`)
+    const at = window.getContentBounds()
+    return [at.x + box[0], at.y + box[1], box[2], box[3]].map((n) => Math.round(n))
+  }
+  // Muting or unmuting must never move a control from under the pointer: the controls are
+  // measured before and after, on every surface named, and must not have moved or resized.
+  async function nothingMoves(what, controls, toggle, settled) {
+    const before = []
+    for (const [window, id] of controls) before.push(await screenRect(window, id))
+    await toggle()
+    await until(`${what} to take effect`, settled)
+    await sleep(500) // a resize, and the popover's placement under the icon, have happened by now
+    for (let i = 0; i < controls.length; i++) {
+      const after = await screenRect(...controls[i])
+      const moved = after.some((n, k) => Math.abs(n - before[i][k]) > 1)
+      assert.equal(moved, false, `${what}: #${controls[i][1]} moved from [${before[i]}] to [${after}]`)
+    }
+  }
+  await run(popover, `window.surface.command({ type: 'mode', mode: 'online' }); true`)
+  await until('the Online call setup', () => shell.state().mode === 'online' && shell.state().mute.available === true)
+  await until('the popover to offer Mute before Start', () => shown(popover, 'mute-ready-block'))
+  await until('the popover to fit its page', () => fitted(popover))
+  const readyControls = [[popover, 'go'], [popover, 'mute-ready'], [popover, 'settings'], [main, 'start-btn'], [main, 'mute-btn']]
+  await nothingMoves('muting before Start', readyControls, () => run(popover, `document.getElementById('mute-ready').click(); true`), () => shell.state().mute.muted === true)
+  await until('the popover to say so', async () => (await text(popover, 'mute-ready')) === 'Unmute my microphone' && /^Starts muted./.test(await text(popover, 'mute-ready-note')))
+  await nothingMoves('unmuting before Start', readyControls, () => run(popover, `document.getElementById('mute-ready').click(); true`), () => shell.state().mute.muted === false)
+  // The room kept for the line before Start is one line, and the line fits in it whole.
+  const readyNote = () => run(popover, `(() => { const n = document.getElementById('mute-ready-note'); const line = parseFloat(getComputedStyle(n).lineHeight); return { height: n.getBoundingClientRect().height, line, text: n.textContent, whole: n.scrollWidth <= n.clientWidth + 1 } })()`)
+  const unmutedNote = await readyNote()
+  assert.ok(unmutedNote.height < unmutedNote.line * 1.6, `one line of room before Start, not two (${unmutedNote.height} px)`)
+  // Not an empty band: unmuted, the line says how to mute during the call, and it fits.
+  assert.match(unmutedNote.text, /^(.+ mutes during the call\.|You can also mute during the call\.)$/)
+  assert.equal(unmutedNote.whole, true, `"${unmutedNote.text}" fits its one line`)
+  await run(popover, `document.getElementById('mute-ready').click(); true`)
+  await until('muted before Start', () => shell.state().mute.muted === true)
+  await until('the short line', async () => /^Starts muted\./.test((await readyNote()).text))
+  const mutedNote = await readyNote()
+  assert.equal(mutedNote.whole, true, `"${mutedNote.text}" fits its one line`)
+  assert.equal(Math.round(mutedNote.height), Math.round(unmutedNote.height), 'the same room said or not')
+  await run(popover, `document.getElementById('mute-ready').click(); true`)
+  await until('unmuted before Start', () => shell.state().mute.muted === false)
+  // The mute shortcut is chosen in Settings: the usual keys, the other keys, or Off. Nothing
+  // switches by itself: with the usual keys held elsewhere, the app does not take the others.
+  const { globalShortcut } = require('electron')
+  const [usualKey, otherKey] = shell.MUTE_KEYS
+  const choose = async (value) => {
+    await run(main, `(() => { const s = document.getElementById('mute-key-choice'); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change')); return true })()`)
+    await until(`the shortcut "${value}" to be chosen`, () => shell.muteKeyStatus().choice === value)
+  }
+  assert.equal(shell.muteKeyStatus().choice, 'usual', 'the usual keys by default')
+  assert.deepEqual(await run(main, `[...document.getElementById('mute-key-choice').options].map((o) => o.value)`), ['usual', 'other', 'off'])
+  assert.equal(await run(main, `document.getElementById('mute-key-choice').options[0].textContent`), require('../shell.js').keyLabel(usualKey))
+  assert.equal(await run(main, `!document.getElementById('mute-key-note').classList.contains('hidden')`), process.platform === 'darwin', 'the sentence about other apps taking the keys is shown on macOS')
+  const heldByOther = globalShortcut.register(usualKey, () => {})
+  await run(popover, `window.surface.command({ type: 'title', title: 'Shell mute meeting' }); window.surface.command({ type: 'start' }); true`)
+  await until('the call recording to start', () => shell.state().recording === true && shell.state().mute.available === true)
+  await until('the shortcut to be asked for', () => shell.muteKeyStatus().held || shell.muteKeyStatus().refused)
+  assert.notEqual(shell.muteKey(), otherKey, 'never the other keys unless they are chosen')
+  if (!shell.muteKeyStatus().held) {
+    // Windows says when the chosen keys are refused, in words.
+    assert.equal(shell.muteKeyStatus().refused, true)
+    await until('Settings to say the keys are taken', async () => /is in use by another app\. Choose the other shortcut\./.test(await text(main, 'mute-key-status')))
+  }
+  if (heldByOther) globalShortcut.unregister(usualKey)
+  await choose('other')
+  await until('the other keys, at once, during the call', () => shell.muteKey() === otherKey || shell.muteKeyStatus().refused)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'mute-shortcut.json'), 'utf8')).shortcut, 'other', 'the choice is kept')
+  await choose('off')
+  assert.equal(shell.muteKey(), null, 'Off holds no keys')
+  await until('Settings to say Off', async () => /^Off\./.test(await text(main, 'mute-key-status')))
+  await choose('usual')
+  await until('the usual keys again', () => shell.muteKey() === usualKey || shell.muteKeyStatus().refused)
+  main.hide()
+  await until('the bar for the call', () => shell.windows().bar && shell.windows().bar.isVisible())
+  const callBar = shell.windows().bar
+  await until('the bar to offer Mute', async () => (await shown(callBar, 'mute')) && (await text(callBar, 'mute')) === 'Mute')
+  await until('the bar to fit its page', () => fitted(callBar))
+  await until('the popover to fit its page', () => fitted(popover))
+  const callControls = [[callBar, 'stop'], [callBar, 'mute'], [callBar, 'pause'], [popover, 'stop'], [popover, 'mute'], [popover, 'pause'], [main, 'stop-btn'], [main, 'mute-btn']]
+  await nothingMoves('muting from the bar', callControls, () => run(callBar, `document.getElementById('mute').click(); true`), () => shell.state().mute.muted === true)
+  const said = shell.state().mute.text
+  assert.match(said, /^Microphone muted\. (Call audio is still recording|Nothing is being recorded)\.$/)
+  await until('the bar to say so', async () => (await text(callBar, 'mute')) === 'Unmute' && (await text(callBar, 'name')) === 'Microphone muted' && (await text(callBar, 'drawer')) === said)
+  // However narrow the bar, the label beside the clock is whole words or nothing: never "M".
+  const [barWidth, barHeight] = callBar.getSize()
+  for (const width of [300, 250, 200, barWidth]) {
+    callBar.setResizable(true)
+    callBar.setSize(width, barHeight)
+    callBar.setResizable(false)
+    await sleep(1300) // the next second's state redraws the bar
+    const name = await run(callBar, `(() => { const n = document.getElementById('name'); return { text: n.textContent, whole: n.scrollWidth <= n.clientWidth + 1 } })()`)
+    assert.ok(['Microphone muted', 'Muted', ''].includes(name.text), `the bar's label at ${width}px is "${name.text}"`)
+    if (name.text) assert.equal(name.whole, true, `"${name.text}" is shown whole at ${width}px`)
+  }
+  await until('the bar to say Microphone muted again at its own width', async () => (await text(callBar, 'name')) === 'Microphone muted')
+  await until('the popover to say so', async () => (await text(popover, 'mute')) === 'Unmute microphone' && (await text(popover, 'mute-note')) === said && (await text(popover, 'lv-mic-label')) === 'Microphone muted')
+  assert.equal(await text(main, 'mute-state'), said, 'the window says it in the same words')
+  const menuLabels = (menu) => menu.items.flatMap((item) => [item.label, ...(item.submenu ? menuLabels(item.submenu) : [])])
+  await until('the tray menu to offer Unmute', () => menuLabels(shell.trayMenu()).includes('Unmute Microphone'))
+  await until('the bar to fit its page', () => fitted(callBar))
+  await until('the bar to fit its page', () => fitted(callBar))
+  await nothingMoves('unmuting from the popover', callControls, () => run(popover, `document.getElementById('mute').click(); true`), () => shell.state().mute.muted === false)
+  await until('the bar to offer Mute again', async () => (await text(callBar, 'mute')) === 'Mute' && (await text(callBar, 'name')) === 'Shell mute meeting')
+  // Unmuted, the meeting's title is beside the clock: whole, or cut with an ellipsis while a few
+  // letters show, and left out only when there is no room for that.
+  for (const width of [360, 320, 290, barWidth]) {
+    callBar.setResizable(true)
+    callBar.setSize(width, barHeight)
+    callBar.setResizable(false)
+    await sleep(1300)
+    const name = await run(callBar, `(() => { const n = document.getElementById('name'); return { text: n.textContent, width: n.clientWidth } })()`)
+    if (name.width >= 40) assert.equal(name.text, 'Shell mute meeting', `the title is shown at ${width}px (${name.width}px for it)`)
+    else assert.equal(name.text, '', `no lone letters at ${width}px`)
+  }
+  await until('the title at the bar\'s own width', async () => (await text(callBar, 'name')) === 'Shell mute meeting')
+  // Live captions on: the Captions button joins the bar, and the bar widens so that a title
+  // such as "Untitled meeting" still has room. Mute and unmute still move nothing.
+  const captionsOn = (on) => run(main, `(() => {
+    let panel = document.getElementById('live-panel')
+    if (!panel) { panel = document.createElement('div'); panel.id = 'live-panel'; const t = document.createElement('p'); t.id = 'live-text'; panel.append(t); document.body.append(panel) }
+    panel.classList.toggle('hidden', !${on})
+    document.getElementById('live-text').textContent = 'A caption for the test.'
+    window.fnLayout.changed()
+    return true
+  })()`)
+  const titleRoom = () => run(callBar, `(() => {
+    const n = document.getElementById('name'); const probe = n.cloneNode(); probe.textContent = 'Untitled meeting'
+    probe.style.cssText = 'position:absolute;visibility:hidden;flex:none;width:auto;max-width:none'
+    document.body.append(probe); const need = probe.scrollWidth; probe.remove()
+    return { need, have: n.clientWidth, text: n.textContent, whole: n.scrollWidth <= n.clientWidth + 1 }
+  })()`)
+  for (const on of [true, false]) {
+    await captionsOn(on)
+    await until(`the bar's Captions button ${on ? 'to come' : 'to go'}`, async () => (await shown(callBar, 'captions')) === on)
+    await sleep(1300)
+    const room = await titleRoom()
+    assert.ok(room.have + 1 >= room.need, `captions ${on ? 'on' : 'off'}: the title has room for "Untitled meeting" (${room.have} of ${room.need} px)`)
+    assert.equal(room.text, 'Shell mute meeting')
+    if (on) {
+      assert.ok(callBar.getSize()[0] >= shell.BAR_WIDTH, 'the bar never narrower than its usual width')
+      const barControls = [[callBar, 'stop'], [callBar, 'mute'], [callBar, 'pause'], [callBar, 'captions']]
+      await nothingMoves('muting with captions on', barControls, () => run(callBar, `document.getElementById('mute').click(); true`), () => shell.state().mute.muted === true)
+      await until('the muted label with captions on', async () => (await text(callBar, 'name')) === 'Microphone muted')
+      await nothingMoves('unmuting with captions on', barControls, () => run(callBar, `document.getElementById('mute').click(); true`), () => shell.state().mute.muted === false)
+      // The widths already covered, with captions on: the title or nothing, never a lone letter.
+      const [onWidth, onHeight] = callBar.getSize()
+      for (const width of [360, 320, 290, onWidth]) {
+        callBar.setResizable(true); callBar.setSize(width, onHeight); callBar.setResizable(false)
+        await sleep(1300)
+        const name = await run(callBar, `(() => { const n = document.getElementById('name'); return { text: n.textContent, width: n.clientWidth } })()`)
+        if (name.width >= 40) assert.equal(name.text, 'Shell mute meeting', `captions on, the title is shown at ${width}px`)
+        else assert.equal(name.text, '', `captions on, no lone letters at ${width}px`)
+      }
+    }
+  }
+  // The bar keeps room for the Captions button whether or not it is there, and grows or
+  // shrinks on its left: at the left edge, the middle and the right edge of the screen, the
+  // Captions button coming and going, and captions opening and closing under the bar, move
+  // neither Mute, Pause nor Stop.
+  const display = require('electron').screen.getDisplayMatching(callBar.getBounds()).workArea
+  const placed = callBar.getBounds()
+  const fixedControls = [[callBar, 'mute'], [callBar, 'pause'], [callBar, 'stop']]
+  const captionsOpen = () => run(callBar, `document.getElementById('captions').classList.contains('on')`)
+  for (const [where, x] of [['left edge', display.x], ['middle', Math.round(display.x + (display.width - placed.width) / 2)], ['right edge', display.x + display.width - placed.width]]) {
+    callBar.setPosition(x, placed.y)
+    await sleep(300)
+    await nothingMoves(`the Captions button coming, bar at the ${where}`, fixedControls, () => captionsOn(true), () => shown(callBar, 'captions'))
+    await nothingMoves(`captions opening under the bar, at the ${where}`, fixedControls, () => run(callBar, `document.getElementById('captions').click(); true`), captionsOpen)
+    await nothingMoves(`captions closing, at the ${where}`, fixedControls, () => run(callBar, `document.getElementById('captions').click(); true`), async () => !(await captionsOpen()))
+    await nothingMoves(`the Captions button going, bar at the ${where}`, fixedControls, () => captionsOn(false), async () => !(await shown(callBar, 'captions')))
+  }
+  callBar.setPosition(placed.x, placed.y)
+
+  // The bar grows for the meeting's title (up to its most), on its left: titles of 16, 24 and 30
+  // characters are shown whole, a 60-character one is cut, and Mute, Pause and Stop never move.
+  callBar.setPosition(Math.round(display.x + (display.width - placed.width) / 2), placed.y)
+  await sleep(300)
+  const titles = { 16: 'Weekly product s', 24: 'Weekly product sync call', 30: 'Weekly product sync with sales', 60: 'Weekly product sync with sales, support and the design teams' }
+  for (const [length, title] of Object.entries(titles)) {
+    assert.equal(title.length, Number(length))
+    await nothingMoves(`the title becoming ${length} characters`, fixedControls, () => run(main, `document.getElementById('now-title').textContent = ${JSON.stringify(title)}; window.fnLayout.changed(); true`), async () => (await text(callBar, 'name')) === title)
+    await until(`the bar to settle on the ${length}-character title`, async () => (await text(callBar, 'name')) === title)
+    await sleep(600)
+    const name = await run(callBar, `(() => { const n = document.getElementById('name'); return { whole: n.scrollWidth <= n.clientWidth + 1 } })()`)
+    if (Number(length) <= 30) assert.equal(name.whole, true, `a ${length}-character title is shown whole (bar ${callBar.getSize()[0]} px)`)
+    else assert.equal(callBar.getSize()[0], shell.BAR_WIDTH_MAX, 'a long title takes the bar to its most, and no further')
+  }
+  await run(main, `document.getElementById('now-title').textContent = 'Shell mute meeting'; window.fnLayout.changed(); true`)
+  await until('the title back', async () => (await text(callBar, 'name')) === 'Shell mute meeting')
+  callBar.setPosition(placed.x, placed.y)
+  // The popover opened over the bar: the bar steps aside (hidden, not moved) and comes back
+  // where it was when the popover closes. The two never cover each other.
+  if (popover.isVisible()) shell.togglePopover()
+  await until('the popover to close', () => !popover.isVisible())
+  const barWas = callBar.getBounds()
+  const popAt = popover.getBounds()
+  // Over the popover and wholly on the screen (macOS pulls a window that hangs off the edge back
+  // onto it when it is shown again, which would look like a move).
+  const area = require('electron').screen.getDisplayMatching(popAt).workArea
+  const [barW, barH] = callBar.getSize()
+  callBar.setPosition(Math.max(area.x, Math.min(popAt.x, area.x + area.width - barW)), Math.max(area.y, Math.min(popAt.y, area.y + area.height - barH)))
+  assert.ok((() => { const b = callBar.getBounds(); return b.x < popAt.x + popAt.width && popAt.x < b.x + b.width && b.y < popAt.y + popAt.height && popAt.y < b.y + b.height })(), 'the bar is put over the popover')
+  const barMoved = callBar.getBounds()
+  shell.togglePopover()
+  await until('the popover to open', () => popover.isVisible())
+  const cover = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+  await until('the bar to step aside', () => !callBar.isVisible() || !cover(callBar.getBounds(), popover.getBounds()))
+  assert.deepEqual(callBar.getBounds(), barMoved, 'the bar is not moved, only hidden')
+  shell.togglePopover()
+  await until('the bar to come back when the popover closes', () => !popover.isVisible() && callBar.isVisible())
+  assert.deepEqual(callBar.getBounds(), barMoved, 'it comes back where it was')
+  callBar.setPosition(barWas.x, barWas.y)
+  await nothingMoves('muting with the shortcut', callControls, () => shell.pressMuteKey(), () => shell.state().mute.muted === true)
+  await nothingMoves('unmuting with the shortcut', callControls, () => shell.pressMuteKey(), () => shell.state().mute.muted === false)
+  step('an Online call is muted and unmuted from the bar, the popover and the shortcut, every surface says so, and no control moves')
+  await run(popover, `window.surface.command({ type: 'stop' }); true`)
+  await until('the call recording to stop', () => shell.state().recording === false)
+  await until('the shortcut to be let go', () => shell.muteKey() === null)
+  const callId = fs.readdirSync(path.join(userData, 'recordings')).find((id) => id !== saved[0])
+  await until('the call recording to be saved', () => JSON.parse(fs.readFileSync(path.join(userData, 'recordings', callId, 'meta.json'), 'utf8')).state === 'saved')
+  const callSpans = JSON.parse(fs.readFileSync(path.join(userData, 'recordings', callId, 'meta.json'), 'utf8')).micMutedSpans
+  assert.equal(callSpans.length, 3, 'three muted stretches kept with the recording (bar and popover, shortcut, captions on)')
+  for (const span of callSpans) assert.ok(span.end_ms > span.start_ms)
+  await run(popover, `window.surface.command({ type: 'mode', mode: 'room' }); true`)
+  await until('back to In person', () => shell.state().mode === 'room')
+  step('Stop lets the shortcut go, and the muted stretches are kept with the recording')
 
   // ---- a quick note
   const outboxFile = path.join(userData, 'notes-outbox.json')

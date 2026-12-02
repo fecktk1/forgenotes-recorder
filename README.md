@@ -64,6 +64,30 @@ sleeps. A sleep ends the current segment and waking starts a new one.
 "one live recording at a time per account", and only alongside the recording's own start; it is
 not sent for a recording whose start is unknown. When the file cannot be written, no id is sent.
 
+## Mute my microphone
+
+For an **Online call**, where the app records two tracks: your microphone and the call audio. Mute stops your microphone being recorded while the call audio carries on, for someone who listens without speaking: a phone call or a person in the room stays out of the meeting.
+
+- **Mute microphone** is under the record button, in the tray popover and in the bar that floats over the call. One click mutes, one click unmutes. Before Start it chooses whether the recording starts muted. **Alt+Shift+M** mutes and unmutes from any app while a call is being recorded. Settings > Microphone chooses the shortcut: Alt+Shift+M, Ctrl+Alt+Shift+M, or Off. The app never switches to the other keys by itself. If Windows refuses the chosen keys (another app holds them), Settings says so in words. The shortcut is held only during a call recording.
+- While muted, the window, the floating bar, the popover and the tray icon's tooltip say "Microphone muted. Call audio is still recording." If the call audio could not be captured, they say "Microphone muted. Nothing is being recorded." Mute stays available then, and the app never unmutes by itself.
+- **Start with my microphone muted** (Settings > Microphone, off by default) applies to every Online call recording however it starts, the calendar's included. Nothing else is remembered: each recording starts from that setting.
+- In person recordings have one microphone and nothing else, so there is no Mute: use Pause.
+- How it works: the microphone track is disabled, not closed (Windows keeps showing the microphone as in use). It goes on delivering digital silence on the recording's clock, so the microphone keeps its segments and uploads, aligned with the call audio. Both tracks start a new segment at each mute and unmute, so a muted stretch is encoded on its own and decodes to digital silence. Stop on silence leaves the muted microphone out and listens to the call; muted with no call audio, its timer stands still. The spoken announcement is unchanged.
+- The muted stretches are kept in `meta.json` (`micMutedSpans`) as they happen, so a recording recovered after a crash keeps them, and the upload sends them with finalize as `mic_muted_spans`: `[{ start_ms, end_ms }]` on the recording's clock from its start, `[]` when never muted.
+
+## Live captions
+
+While a recording runs, the window shows what is being said, a few seconds behind, under the meters ("Live captions"). They are a preview: nothing is stored or uploaded, and the transcript ForgeNotes makes after upload is the one that counts.
+
+- Made on this computer. Whisper base.en runs on the graphics card through WebGPU (transformers.js, `renderer/transcriber.js`), on a merged copy of the microphone and the call audio, transcribed every 5 seconds. Audio never leaves the computer for captions. The model (about 80 MB) is downloaded once from huggingface.co the first time captions start, and kept in the app's cache; the speech engine's own files ship inside the app (`node_modules/@huggingface/transformers/dist`), never fetched from a CDN.
+- They follow the newest words by themselves. Scrolling up stops that (to read what was said earlier) and shows **Latest**; Latest, scrolling back to the end, or the next recording follows again.
+- **Turn off** in the panel, or **Live captions while recording** in Settings > Recording, turns them off; the same setting turns them back on, during a recording too. Turned off during a recording, a line says where to turn them back on; turned off, the next recordings show no panel and the floating bar no Captions button.
+- Muted, the microphone gives the captions silence, so they caption the call audio only; muted with no call audio the panel says "muted, nothing to caption". Pause captions what was said up to it, then pauses them.
+- What Whisper writes for sound that is not speech is left out: bracketed labels such as [Music] or (upbeat music), a chunk that is only "you", "Thank you." or one word over and over, silence (not transcribed at all), and a chunk the model itself judges not to be speech (its no-speech probability over 0.6 with an average log-probability under -1, read from its output as it runs, since transformers.js 3.8.1 does not return them).
+- Without WebGPU, or where Windows offers it no graphics adapter (a blocked driver, a virtual machine, Remote Desktop), the panel says captions are unavailable and nothing is downloaded. Any failure (the download, the model, the graphics card) ends the captions with a sentence saying so; the recording is never touched.
+- The floating bar shows **Captions** while they run; it opens the latest words under the bar.
+- Checks: `npm run test:capture-runtime` (`scripts/test-captions-runtime.cjs`: no network, a stand-in for the engine), `npm run test:layout` (`scripts/test-captions-layout.cjs`), `npm run test:surfaces` (`scripts/test-live-captions-scroll.cjs`). By hand, with the network and a WebGPU machine: `npm run check:live-captions` (the engine and model load inside the app's Content-Security-Policy) and `npm run check:live-captions-speech` (real speech with known words, made by `scripts/make-caption-speech.ps1`: word error rate, how far behind, pause, mute).
+
 ## Quick notes
 
 A personal note (a thought, an idea) that belongs to no meeting. Press **Alt+Shift+N** from any app, type, and press Enter. Shift+Enter is a new line, Escape puts the panel away with the text still in it. New Note is also in the tray popover, the tray menu and the File menu.

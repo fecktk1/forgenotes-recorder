@@ -23,6 +23,13 @@
           <button id="mode-online" type="button">Online call</button>
           <button id="mode-room" type="button">In person</button>
         </div>
+        <!-- Online call only: whether the recording starts with the microphone muted. -->
+        <div id="mute-ready-block" class="links mute-ready hidden">
+          <button id="mute-ready" type="button" aria-pressed="false">Mute my microphone</button>
+          <div id="mute-ready-note" class="dim hidden"></div>
+        </div>
+        <!-- The lists: they scroll when the popover cannot be tall enough for them. -->
+        <div id="lists" class="lists">
         <!-- The next meetings on the calendar the person connected on the web, each with Record. -->
         <div id="meetings-block" class="hidden">
           <hr />
@@ -36,6 +43,7 @@
           <hr />
           <div id="notes" class="recent"></div>
         </div>
+        </div>
         <hr />
         <div class="links"><button id="new-note" type="button"><span>New note</span><span id="note-key" class="key"></span></button><button id="all" type="button">All recordings</button><button id="settings" type="button">Settings</button></div>
       </div>
@@ -44,9 +52,11 @@
       <div id="live" class="hidden">
         <div id="title" class="title one"></div>
         <div class="clockrow"><div id="timer" class="timer">00:00</div><div class="dim"><span id="mode-text">Online call</span><br /><span id="state-text">Saved every minute</span></div></div>
-        <div class="lvl">You</div><div class="lv"><i id="lv-mic"></i></div>
+        <div id="lv-mic-block"><div id="lv-mic-label" class="lvl">You</div><div class="lv"><i id="lv-mic"></i></div></div>
         <div id="sys-block"><div id="lv-sys-label" class="lvl">Call audio</div><div class="lv"><i id="lv-sys"></i></div></div>
         <div id="question" class="note hidden"><span id="question-text"></span><br /><button id="keep" class="b gold" type="button">Keep recording</button></div>
+        <div id="mute-note" class="note strong hidden"></div>
+        <button id="mute" class="b wide hidden" type="button" aria-pressed="false">Mute microphone</button>
         <div class="btns"><button id="pause" class="b" type="button">Pause</button><button id="stop" class="b stop" type="button">Stop</button></div>
       </div>
     </div>
