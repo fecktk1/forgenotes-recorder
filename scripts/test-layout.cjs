@@ -39,15 +39,23 @@ app.commandLine.appendSwitch('use-fake-ui-for-media-stream')
 app.commandLine.appendSwitch('mute-audio')
 if (app.dock) app.dock.hide()
 
-// Saved recordings of every kind the list can show.
-const day = 86400000
+// Saved recordings of every kind the list can show, dated by the local calendar, not by
+// hours back from now: the list groups by local day, and "an hour ago" is yesterday in the
+// first hour after midnight. A run in the last few minutes of a day waits for the next one, so
+// that the whole test sees one date.
+const minutesToMidnight = () => { const n = new Date(); return (new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1) - n) / 60000 }
+if (minutesToMidnight() < 4) { const until = Date.now() + minutesToMidnight() * 60000 + 31000; while (Date.now() < until) { /* the day turns over */ } }
+const onDay = (daysBack, hour, minute = 0, second = 0) => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate() - daysBack, hour, minute, second) }
+// Today: half a minute past midnight (always already past, after the wait above); earlier days
+// at noon, which no daylight-saving change moves across a date.
+const todayPast = () => { const at = onDay(0, 0, 0, 30); while (Date.now() < at.getTime() + 1000) { /* a second past it */ } return at }
 const LONG = 'Quarterly partnership planning sync with the resort operations and regional marketing teams'
 const seeds = [
-  { id: 'rec_1001', meta: { title: LONG, createdAt: new Date(Date.now() - 3600000).toISOString(), capture_profile: 'remote_dual_track', tracks: ['mic', 'system'], durationSec: 3184, state: 'saved', segments: [] } },
-  { id: 'rec_1002', meta: { title: 'Weekly content planning', createdAt: new Date(Date.now() - day).toISOString(), capture_profile: 'remote_dual_track', tracks: ['mic', 'system'], durationSec: 2710, state: 'uploaded', sessionId: 'layout-test-session', segments: [] } },
-  { id: 'rec_1003', meta: { title: '', createdAt: new Date(Date.now() - 3 * day).toISOString(), capture_profile: 'room_single_mic', tracks: ['mic'], durationSec: 7642, state: 'recording', segments: [] } },
+  { id: 'rec_1001', meta: { title: LONG, createdAt: todayPast().toISOString(), capture_profile: 'remote_dual_track', tracks: ['mic', 'system'], durationSec: 3184, state: 'saved', segments: [] } },
+  { id: 'rec_1002', meta: { title: 'Weekly content planning', createdAt: onDay(1, 12).toISOString(), capture_profile: 'remote_dual_track', tracks: ['mic', 'system'], durationSec: 2710, state: 'uploaded', sessionId: 'layout-test-session', segments: [] } },
+  { id: 'rec_1003', meta: { title: '', createdAt: onDay(3, 12).toISOString(), capture_profile: 'room_single_mic', tracks: ['mic'], durationSec: 7642, state: 'recording', segments: [] } },
   { id: 'rec_1004', meta: null }, // no readable meta.json: listed as unreadable
-  { id: 'rec_1005', meta: { title: 'Last month planning', createdAt: new Date(Date.now() - 35 * day).toISOString(), capture_profile: 'remote_dual_track', tracks: ['mic', 'system'], durationSec: 1440, state: 'saved', segments: [] } },
+  { id: 'rec_1005', meta: { title: 'Last month planning', createdAt: onDay(35, 12).toISOString(), capture_profile: 'remote_dual_track', tracks: ['mic', 'system'], durationSec: 1440, state: 'saved', segments: [] } },
 ]
 // A window an earlier version left at 900 x 520 (below today's smallest height).
 fs.mkdirSync(userData, { recursive: true })
@@ -280,6 +288,64 @@ app.whenReady().then(async () => {
       assert.equal(row.factsWhole, true, `"${row.facts}" in full`)
       assert.ok(row.title >= 80, `the title keeps room (${row.title} px)`)
     }
+
+    // Three meetings, three recordings and three notes: every row of the popover in view, and
+    // Settings inside its window. On a short screen (a 600 px work area), the lists scroll and
+    // Record and the links at the bottom stay in view and work.
+    const calendar = global.__forgenotesCalendar
+    const upcomingWas = calendar && calendar.upcoming
+    if (calendar) {
+      const soon = (minutes) => new Date(Date.now() + minutes * 60000).toISOString()
+      calendar.upcoming = () => [
+        { key: 'p1', title: 'Standup', at: soon(5), now: false },
+        { key: 'p2', title: 'Customer onboarding call', at: soon(65), now: false },
+        { key: 'p3', title: 'Weekly product sync with sales and support', at: soon(125), now: false },
+      ]
+    }
+    await js(`window.desktop.noteSnapshot([1, 2, 3].map((n) => ({ id: 'bbbbbbbb-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString() }))); true`)
+    shell.refresh()
+    if (!pop.isVisible()) shell.togglePopover()
+    const inPop = (code) => pop.webContents.executeJavaScript(code, true)
+    const reach = () => inPop(`(() => {
+      const h = window.innerHeight
+      const box = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return { top: r.top, bottom: r.bottom } }
+      const lists = document.getElementById('lists')
+      const rows = [...document.querySelectorAll('#lists button')].map((b) => b.getBoundingClientRect()).map((r) => ({ top: r.top, bottom: r.bottom }))
+      return { h, go: box('go'), settings: box('settings'), all: box('all'), newNote: box('new-note'), rows, scrolls: lists.scrollHeight > lists.clientHeight + 1, listTop: lists.getBoundingClientRect().top, listBottom: lists.getBoundingClientRect().bottom,
+        counts: [document.querySelectorAll('#meetings .meeting').length, document.querySelectorAll('#recent > button').length, document.querySelectorAll('#notes > button').length] }
+    })()`)
+    const inView = (box, h) => box.top >= -0.5 && box.bottom <= h + 0.5
+    const onScreen = (area) => { const b = pop.getBounds(); return b.y >= area.y && b.y + b.height <= area.y + area.height && b.x >= area.x && b.x + b.width <= area.x + area.width }
+    await until('three of each in the popover', `true`)
+    for (let i = 0; i < 100; i++) { const r = await reach(); if (r.counts.join() === (calendar ? '3,3,3' : '0,3,3')) break; await sleep(100) }
+    await sleep(500)
+    const tall = await reach()
+    assert.equal(tall.counts.join(), calendar ? '3,3,3' : '0,3,3')
+    assert.equal(tall.scrolls, false, 'on a normal screen nothing needs scrolling')
+    for (const row of tall.rows) assert.ok(inView(row, tall.h), 'every row is in view')
+    for (const id of ['go', 'newNote', 'all', 'settings']) assert.ok(inView(tall[id], tall.h), `${id} is inside the popover`)
+    const real = require('electron').screen.getDisplayMatching(pop.getBounds()).workArea
+    assert.ok(onScreen(real), 'the popover is on its screen')
+    // A short screen: 600 px of work area where the real one is.
+    const short = { x: real.x, y: process.platform === 'darwin' ? real.y : real.y + real.height - 600, width: real.width, height: 600 }
+    shell.setTestWorkArea(short)
+    shell.togglePopover(); shell.togglePopover() // placed again on the stand-in screen
+    await sleep(800)
+    const squeezed = await reach()
+    assert.ok(squeezed.h <= 600 - 24 + 1, `the popover keeps inside the short screen (${squeezed.h} px)`)
+    assert.ok(onScreen(short), 'and on it')
+    assert.equal(squeezed.scrolls, true, 'the lists scroll')
+    for (const id of ['go', 'newNote', 'all', 'settings']) assert.ok(inView(squeezed[id], squeezed.h), `${id} stays in view on a short screen`)
+    // The list scrolls between Record and the links, never over them.
+    assert.ok(squeezed.go.bottom <= squeezed.listTop + 0.5 && squeezed.newNote.top >= squeezed.listBottom - 0.5, 'the list scrolls between Record and the links')
+    // Settings works from there.
+    await inPop(`document.getElementById('settings').click(); true`)
+    await until('Settings from the short popover', `document.body.dataset.view === 'settings'`)
+    await click('settings-open')
+    shell.setTestWorkArea(null)
+    if (calendar) calendar.upcoming = upcomingWas
+    await js(`window.desktop.noteSnapshot([]); true`)
+    shell.refresh()
     if (pop.isVisible()) shell.togglePopover()
   }
 
@@ -360,11 +426,13 @@ app.whenReady().then(async () => {
         const full = el.getBoundingClientRect().width
         const keptWidth = el.style.maxWidth
         for (const scale of [1, 0.97, 0.94, 0.91]) {
-          el.style.maxWidth = (full * scale) + 'px'
+          // The room the row gives it, and a little less (a wider font on another system).
+          el.style.maxWidth = (room * scale) + 'px'
           const tops = words.map((w) => { const r = document.createRange(); r.setStart(el.firstChild, w.index); r.setEnd(el.firstChild, w.index + w[0].length); return Math.round(r.getBoundingClientRect().top) })
           const last = Math.max(...tops)
-          if (words.length > 1 && new Set(tops).size > 1 && tops.filter((top) => top === last).length === 1) {
-            out.push(\`span "\${el.textContent.trim().slice(0, 60)}": one word alone on its last line at \${Math.round(scale * 100)}% of its width\`)
+          const onLast = tops.filter((top) => top === last).length
+          if (words.length >= 3 && new Set(tops).size > 1 && onLast < 3) {
+            out.push(\`span "\${el.textContent.trim().slice(0, 60)}": \${onLast} word(s) alone on its last line at \${Math.round(scale * 100)}% of its width\`)
             break
           }
         }
@@ -373,7 +441,7 @@ app.whenReady().then(async () => {
     }
     return out
   })()`)
-  assert.deepEqual(captions, [], 'no Settings caption is cut or leaves a word alone')
+  assert.deepEqual(captions, [], 'no Settings caption is cut or ends with fewer than three words on a line of its own')
   await click('settings-open')
 
   // The window's Coming up (Windows): an ordinary meeting title is shown whole at the default and
@@ -393,6 +461,18 @@ app.whenReady().then(async () => {
       assert.equal(up[0].whole, true, `"Customer onboarding call" whole at ${size[0]} wide (${up[0].width} px)`)
       assert.equal(up[1].whole, true)
       assert.ok(up[2].width >= 150, `a long title still has the row (${up[2].width} px)`)
+      // The time sits right under the title, with Record beside it and (while recording, when
+      // Record goes) without it: the same small gap either way.
+      const gaps = (recording) => js(`(() => {
+        document.body.classList.toggle('is-recording', ${recording})
+        const out = [...document.querySelectorAll('#upcoming-list .up-row')].map((row) => Math.round(row.querySelector('.m').getBoundingClientRect().top - row.querySelector('.t').getBoundingClientRect().bottom))
+        if (${recording}) document.body.classList.remove('is-recording')
+        return out
+      })()`)
+      const withRecord = await gaps(false)
+      const recordingNow = await gaps(true)
+      assert.deepEqual(recordingNow, withRecord, `the gap under each title is the same with and without Record (${withRecord} / ${recordingNow})`)
+      for (const gap of withRecord) assert.ok(gap >= -1 && gap <= 4, `a small gap under the title (${gap} px)`)
       if (size[0] < 620) await click('tab-record')
     }
     window.setContentSize(...DEFAULT_SIZE)

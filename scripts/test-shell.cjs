@@ -229,6 +229,9 @@ app.whenReady().then(async () => {
   const readyNote = () => run(popover, `(() => { const n = document.getElementById('mute-ready-note'); const line = parseFloat(getComputedStyle(n).lineHeight); return { height: n.getBoundingClientRect().height, line, text: n.textContent, whole: n.scrollWidth <= n.clientWidth + 1 } })()`)
   const unmutedNote = await readyNote()
   assert.ok(unmutedNote.height < unmutedNote.line * 1.6, `one line of room before Start, not two (${unmutedNote.height} px)`)
+  // Not an empty band: unmuted, the line says how to mute during the call, and it fits.
+  assert.match(unmutedNote.text, /^(.+ mutes during the call\.|You can also mute during the call\.)$/)
+  assert.equal(unmutedNote.whole, true, `"${unmutedNote.text}" fits its one line`)
   await run(popover, `document.getElementById('mute-ready').click(); true`)
   await until('muted before Start', () => shell.state().mute.muted === true)
   await until('the short line', async () => /^Starts muted\./.test((await readyNote()).text))
