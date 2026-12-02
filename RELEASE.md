@@ -2,6 +2,20 @@
 
 This repository ships Windows only. macOS ships separately from `fecktk1/forgenotes-recorder-mac`.
 
+## Version 1.7.0
+Stacked on 1.6.0.
+- **Record video** of an Online call (paid plans; server fecktk1/social-os#943, live 2 December 2026). Off unless turned on, under "Record the call audio". At Start a picker shows each window and screen with a picture (this app's own windows left out); Cancel does not start, "Record without video" starts audio only. Only the pick is recorded: if it is gone when the capture starts, no video is recorded and the window says so.
+- The picked source is recorded as a third track beside the microphone and the call audio: the same one-minute segments, the same local copy and recovery, uploaded after the audio as track `video` (720p at most, 10 fps, about 600 kbit/s, VP9). A window that closes stops the video; the audio carries on. A video part the server refuses, that will not upload, or that is damaged on disk drops the rest of the video, never the meeting. The server builds one mp4 on the meeting's audio clock, shown in the meeting's Video view.
+- `onnxruntime-node` (pulled in by transformers.js) is overridden to `onnxruntime-common`: the captions use the browser build, and this keeps `tar` out of the app's dependencies. Build-time `tar` advisories of 1-2 December are excepted until 9 December (fixed only in tar 8.1.0, inside the cooldown).
+- New shared file `renderer/screen-video.js` (tests: `scripts/test-screen-video.cjs`; on a real screen, `npm run test:screen-video`).
+
+Notes for the GitHub release (paste-ready):
+```
+ForgeNotes Recorder 1.7.0 for Windows
+- Record video of an online call (Pro and up): turn on Record video, press Start and pick the call's window or a screen. Only what you pick is recorded, with the audio, and the meeting page shows the video next to the transcript.
+- Off unless you turn it on. If the window you picked has closed, ForgeNotes records audio only and says so.
+```
+
 ## Version 1.6.0 (not released)
 
 Stacked on 1.5.0 (Mute my microphone).
