@@ -41,6 +41,125 @@ export const EXCEPTIONS = {
     reviewBy: '2026-12-05',
     leftOutOfApp: true,
   },
+  // Agreed by the owner on 2026-12-02. tar advisories published after 1 December, fixed only in
+  // tar 8.1.0 (published 2 December 2026, inside the 7-day cooldown). tar is reached only through
+  // electron-builder on the build machine (onnxruntime-node, the one runtime path, is overridden
+  // out); build.files leaves it out of the packaged app. Upgrade tar on or after 9 December and
+  // remove these entries.
+  'GHSA-mhqm-9wj8-w7r4': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-jmj2-9c5q-vw73': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-hqgx-p3r3-2cfg': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-gvrf-jx37-rjv5': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-6wwr-g865-f46r': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-4pf9-5fpx-xmr6': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-3wwj-8j6r-q339': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-98v3-7xjr-fg83': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-wpwg-r92p-fjjh': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-rgjp-p5j7-w36x': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-qv2w-fc3h-pm27': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-p96f-8xj2-g85p': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-mpg7-vg3p-wc3m': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-ffhw-4r4q-5cwv': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-7c32-79xj-j3jp': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-72fp-85cc-g945': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-ph3c-p786-j4rp': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-xm6h-2993-3ch9': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
+  'GHSA-9hmx-4f52-v64x': {
+    package: 'tar',
+    reason: 'Archive extraction flaw in tar, reached only through electron-builder (app-builder-lib, @electron/rebuild, node-gyp) on the build machine with this repository as its only input. Not a dependency of the app; build.files leaves it out of the packaged app (checked by this gate).',
+    reviewBy: '2026-12-09',
+    leftOutOfApp: true,
+  },
 }
 
 // Whether the packaged app leaves out every copy of a package that the lockfile installs
