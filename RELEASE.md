@@ -2,6 +2,15 @@
 
 This repository ships Windows only. macOS ships separately from `fecktk1/forgenotes-recorder-mac`.
 
+## Version 1.7.1
+Stacked on 1.7.0.
+- **Stop works on every recording.** With "Upload automatically" on, the upload that follows Stop was given the Stop button and left it disabled after a successful upload, so on the next recording in the same run Stop, the tray's Stop and Save, the floating bar's Stop and Stop and Quit did nothing (Stop and Quit quit after its wait, keeping the saved minutes). Since 1.4 (1735a39, 8 September). The upload after Stop now uses no button, and Start always brings Stop back enabled. Test: `scripts/test-stop-button.cjs`.
+
+Notes for the GitHub release (paste-ready):
+```
+ForgeNotes Recorder 1.7.1 for Windows
+- Fixes Stop doing nothing on a second recording when Upload automatically is on.
+```
 ## Version 1.7.0
 Stacked on 1.6.0.
 - **Record video** of an Online call (paid plans; server fecktk1/social-os#943, live 2 December 2026). Off unless turned on, under "Record the call audio". At Start a picker shows each window and screen with a picture (this app's own windows left out); Cancel does not start, "Record without video" starts audio only. Only the pick is recorded: if it is gone when the capture starts, no video is recorded and the window says so.

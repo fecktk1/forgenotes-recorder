@@ -1485,6 +1485,8 @@ async function startRecording() {
   $('start-btn').classList.add('hidden')
   $('pause-btn').classList.remove('hidden')
   $('stop-btn').classList.remove('hidden')
+  $('stop-btn').disabled = false
+  $('stop-btn').textContent = 'Stop and save'
   $('signout-btn').disabled = true
   setAnnouncePreviewDisabled(true)
   show('rec-indicator')
@@ -1667,7 +1669,9 @@ async function stopRecording(reason = 'manual') {
   setStatus('Saved on this device. Play or upload it from Recordings.', 'ok')
   void loadSilenceSetting() // the next Start uses the account's current choice
   void loadScreenVideoPlan()
-  if (uploading) await retryPending(localId, $('stop-btn'))
+  // No button of its own: the Stop button is hidden now and must come back ready for the next
+  // recording (it was once handed over here and stayed disabled, so Stop did nothing next time).
+  if (uploading) await retryPending(localId, null)
 
 }
 
@@ -2159,8 +2163,10 @@ async function retryPending(localId, btn) {
     setStatus('This recording is already uploading.', 'warn')
     return
   }
-  btn.disabled = true
-  btn.textContent = 'Uploading…'
+  if (btn) {
+    btn.disabled = true
+    btn.textContent = 'Uploading…'
+  }
   try {
     const { meta, files } = await window.desktop.playback(localId)
     const seqd = files.map(({ url, ...segment }) => segment)
@@ -2168,8 +2174,10 @@ async function retryPending(localId, btn) {
     await uploadSegments(localId, meta, seqd)
   } catch (e) {
     setStatus(`Retry failed: ${e.message}`, 'error')
-    btn.disabled = false
-    btn.textContent = 'Retry'
+    if (btn) {
+      btn.disabled = false
+      btn.textContent = 'Retry'
+    }
   }
 }
 
