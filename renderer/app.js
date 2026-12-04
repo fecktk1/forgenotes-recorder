@@ -67,6 +67,7 @@ async function boot() {
     return
   }
   const refresh = await window.desktop.secureGet()
+  void refreshSsoAvailability()
   if (refresh) {
     try {
       await refreshSession(refresh)
@@ -135,7 +136,36 @@ async function getToken() {
   return auth.access_token
 }
 
+let ssoWaiting = false
+
+function setSsoWaiting(waiting) {
+  ssoWaiting = Boolean(waiting)
+  if (ssoWaiting) show('sso-waiting')
+  else hide('sso-waiting')
+  $('login-btn').disabled = ssoWaiting
+  $('sso-btn').disabled = ssoWaiting
+  $('login-email').disabled = ssoWaiting
+  $('login-password').disabled = ssoWaiting
+}
+
+function cancelSsoIfWaiting() {
+  if (!ssoWaiting) return
+  setSsoWaiting(false)
+  void window.desktop.ssoCancel?.()
+}
+
+async function refreshSsoAvailability() {
+  try {
+    const res = await window.desktop.ssoAvailable?.()
+    if (res?.available === true) show('sso-btn')
+    else hide('sso-btn')
+  } catch {
+    hide('sso-btn')
+  }
+}
+
 async function signOut() {
+  cancelSsoIfWaiting()
   analytics?.reset()
   $('analytics-choice').checked = false
   auth = null
@@ -372,6 +402,7 @@ async function loadCalendarSettings() {
 
 // ---------------------------------------------------------------- recorder view
 async function enterRecorder() {
+  cancelSsoIfWaiting()
   hide('login-view')
   show('recorder-view')
   $('account-email').textContent = auth?.email || 'Recording locally'
@@ -2228,6 +2259,46 @@ function wireEvents() {
   $('login-password').onkeydown = (e) => {
     if (e.key === 'Enter') $('login-btn').click()
   }
+  $('sso-btn').onclick = async () => {
+    const email = $('login-email').value.trim()
+    hide('login-error')
+    if (!email || !email.includes('@')) {
+      $('login-error').textContent = 'Enter your work email address to sign in with SSO.'
+      show('login-error')
+      $('login-email').focus()
+      return
+    }
+    setSsoWaiting(true)
+    try {
+      const res = await window.desktop.ssoStart(email)
+      if (!res?.ok) {
+        setSsoWaiting(false)
+        $('login-error').textContent = res?.message || 'Single sign-on could not start. Try again.'
+        show('login-error')
+      }
+    } catch {
+      setSsoWaiting(false)
+      $('login-error').textContent = 'Single sign-on could not start. Try again.'
+      show('login-error')
+    }
+  }
+  $('sso-cancel-btn').onclick = () => {
+    cancelSsoIfWaiting()
+    hide('login-error')
+  }
+  window.desktop.onSsoResult?.(async (result) => {
+    setSsoWaiting(false)
+    if (result?.status === 'success' && result.session) {
+      hide('login-error')
+      setAuth(result.session)
+      await enterRecorder()
+      return
+    }
+    if (result?.message) {
+      $('login-error').textContent = result.message
+      show('login-error')
+    }
+  })
 
   startMuted = FnMicMute.readStartMuted(prefs())
   armedMute = startMuted

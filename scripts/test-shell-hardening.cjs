@@ -89,6 +89,11 @@ app
         true,
       )
       assert.match(asked, /ipc_sender_rejected/, 'silence:ask refused for a foreign page')
+      const ssoStarted = await foreign.webContents.executeJavaScript(
+        `window.desktop.ssoStart('user@example.com').then(() => 'answered', (e) => String(e && e.message))`,
+        true,
+      )
+      assert.match(ssoStarted, /ipc_sender_rejected/, 'sso:start refused for a foreign page')
       foreign.destroy()
     }
 

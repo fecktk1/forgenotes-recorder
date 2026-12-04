@@ -83,6 +83,11 @@
             </label>
             <p id="login-error" class="msg error hidden"></p>
             <button id="login-btn" class="btn primary wide big">Sign in</button>
+            <button id="sso-btn" class="btn wide big hidden" type="button">Sign in with SSO</button>
+            <div id="sso-waiting" class="sso-waiting hidden" role="status" aria-live="polite">
+              <span class="sso-waiting-text">Waiting for your browser to finish single sign-on…</span>
+              <button id="sso-cancel-btn" class="btn" type="button">Cancel</button>
+            </div>
             <p class="or">or</p>
             <button id="local-record-btn" class="btn wide big">Record without signing in</button>
           </section>

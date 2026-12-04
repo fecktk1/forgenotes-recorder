@@ -50,6 +50,13 @@ test('rate limits, outages and bans', () => {
   assert.match(signIn.signInFailureMessage(400, { code: 400, error_code: 'user_banned', msg: 'User is banned' }), /can't sign in right now/)
 })
 
+test('SSO required refusal from access token hook maps to SSO_REQUIRED', () => {
+  assert.equal(
+    signIn.signInFailureMessage(403, { error_code: 'sso_required', msg: 'Your organization requires single sign-on.' }),
+    signIn.SSO_REQUIRED,
+  )
+})
+
 test('anything else shows the server words, or the status when it sent none', () => {
   assert.equal(signIn.signInFailureMessage(422, { code: 422, error_code: 'validation_failed', msg: 'Unable to validate email address: invalid format' }), 'Unable to validate email address: invalid format')
   assert.equal(signIn.signInFailureMessage(404, {}), 'Sign-in failed (HTTP 404).')

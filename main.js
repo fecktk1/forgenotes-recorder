@@ -16,6 +16,7 @@ const fs = require('node:fs/promises')
 const { fileURLToPath } = require('node:url')
 const { createTokenStore } = require('./token-store')
 const { createShell, windowChrome, glassQuery, HAS_GLASS } = require('./shell')
+const { createSsoManager, isSsoCallbackUrl } = require('./sso-auth')
 
 // Auto-update from GitHub Releases (packaged Windows only). Wrapped so a dev run or a
 // missing module never crashes startup.
@@ -516,6 +517,18 @@ if (process.platform === 'win32' && !process.windowsStore) app.setAppUserModelId
 const isRecorderFrame = (frame) =>
   Boolean(frame) && !frame.parent && Boolean(mainWindow) && !mainWindow.isDestroyed() && frame === mainWindow.webContents.mainFrame && isAppPage(frame.url)
 let calendar = null // meeting reminders from the calendar (below)
+const sso = createSsoManager({
+  loadConfig,
+  openExternal: (url) => desktop.openExternal(url),
+  showMain: () => shell.showMain(),
+  notify: (payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('sso:result', payload)
+  },
+  log: appendLog,
+})
+handle('sso:available', () => sso.checkAvailable())
+handle('sso:start', (_e, email) => sso.start(email))
+handle('sso:cancel', () => sso.cancel())
 const shell = createShell({
   getMainWindow: () => mainWindow,
   isRecorderFrame,
@@ -523,6 +536,8 @@ const shell = createShell({
   handle,
   getUpdater: () => autoUpdater,
   log: appendLog,
+  canHandleLink: isSsoCallbackUrl,
+  onExternalLink: (url) => sso.handleCallbackUrl(url),
   // The next meetings on the calendar in the tray popover, with Record beside each.
   meetings: () => (calendar ? calendar.upcoming() : []),
   recordMeeting: (key) => { if (calendar) calendar.recordFromList(key) },
@@ -563,10 +578,16 @@ app.whenReady().then(() => {
     icon: path.join(__dirname, 'icon.png'),
   })
   // Development and tests only, as for the shell: a way to reach it from a script.
-  if (!app.isPackaged) global.__forgenotesCalendar = calendar
+  if (!app.isPackaged) {
+    global.__forgenotesCalendar = calendar
+    global.__forgenotesSso = sso
+  }
   createWindow()
   mainWindow.on('focus', () => calendar.poke())
-  app.on('will-quit', () => calendar.stop())
+  app.on('will-quit', () => {
+    sso.cancel()
+    calendar.stop()
+  })
   powerMonitor.on('suspend', () => sendPower('suspend'))
   powerMonitor.on('resume', () => {
     sendPower('resume')

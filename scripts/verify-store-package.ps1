@@ -14,5 +14,7 @@ try {
   if ($identity.Version -ne "$($package.version).0") { throw 'Store version does not match package.json' }
   if ($identity.Name -ne $package.build.appx.identityName -or $identity.Publisher -ne $package.build.appx.publisher) { throw 'Store identity does not match package.json' }
   if ($identity.ProcessorArchitecture -ne 'x64') { throw 'Expected x64 Store package' }
-  Write-Output "Store manifest verified: $($identity.Name), $version, x64."
+  $protocolNode = $manifest.SelectSingleNode("//*[local-name()='Protocol' and @Name='forgenotes-recorder']")
+  if (-not $protocolNode) { throw 'AppxManifest missing forgenotes-recorder Protocol declaration' }
+  Write-Output "Store manifest verified: $($identity.Name), $version, x64, protocol forgenotes-recorder."
 } finally { $archive.Dispose() }
