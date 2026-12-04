@@ -32,6 +32,11 @@ export const EXCEPTIONS = {
     reason: 'Command injection on Windows when spawning batch files. Reached only through electron-builder (builder-util), which runs on the build machine with this repository as its only input. It does not ship in the app.',
     reviewBy: '2026-12-08',
   },
+  'GHSA-m6qr-m48x-3xhh': {
+    package: 'cross-spawn',
+    reason: 'Argument injection on Windows via backslashes before a double quote. Reached only through electron-builder (builder-util), which runs on the build machine with this repository as its only input. It does not ship in the app.',
+    reviewBy: '2026-12-08',
+  },
   // Agreed by the maintainer on 2026-12-01. Fixed in tar 8.0.0, published 28 November 2026,
   // inside the 7-day cooldown for new packages. Upgrade on or after 5 December and remove this
   // entry.
