@@ -185,6 +185,8 @@ html.win .btn { height: 32px; border-bottom-color: var(--faint); }
 .login { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 300px; margin: 8vh auto 0; }
 .login h2 { font: 600 22px/1.2 var(--display); letter-spacing: -0.01em; margin-bottom: 6px; }
 .login .or { text-align: center; font-size: 0.9em; color: var(--faint); }
+.sso-waiting { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.sso-waiting-text { font-size: 0.9em; color: var(--muted); text-align: center; }
 
 /* ── Call audio and the device check: only when something needs doing ──────── */
 #system-audio-fields { display: flex; flex-direction: column; gap: 8px; }

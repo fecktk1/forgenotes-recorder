@@ -138,7 +138,7 @@ function isNewer(candidate, current) {
 //                          ([{ key, title, at, now }]); call refresh() when they change
 //   recordMeeting(key)     optional: the popover's Record beside one of them
 function createShell(options) {
-  const { getMainWindow, isRecorderFrame, getUpdater, log } = options
+  const { getMainWindow, isRecorderFrame, getUpdater, log, canHandleLink, onExternalLink } = options
   let tray = null
   let popover = null
   let bar = null
@@ -506,6 +506,11 @@ function createShell(options) {
   }
 
   function followLink(url) {
+    if (typeof canHandleLink === 'function' && canHandleLink(url)) {
+      if (!started) { pendingLink = url; return true }
+      void Promise.resolve(onExternalLink?.(url)).catch(() => {})
+      return true
+    }
     const link = parseLink(url)
     if (!link) return false
     if (!started) { pendingLink = url; return true }
