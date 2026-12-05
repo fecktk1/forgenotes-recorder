@@ -302,7 +302,7 @@ app.whenReady().then(async () => {
         { key: 'p3', title: 'Weekly product sync with sales and support', at: soon(125), now: false },
       ]
     }
-    await js(`window.desktop.noteSnapshot([1, 2, 3].map((n) => ({ id: 'bbbbbbbb-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString() }))); true`)
+    await js(`window.desktop.noteAccount('11111111-2222-4333-8444-555555555555'); window.desktop.noteSnapshot([1, 2, 3].map((n) => ({ id: 'bbbbbbbb-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString() }))); true`)
     shell.refresh()
     if (!pop.isVisible()) shell.togglePopover()
     const inPop = (code) => pop.webContents.executeJavaScript(code, true)
@@ -344,7 +344,7 @@ app.whenReady().then(async () => {
     await click('settings-open')
     shell.setTestWorkArea(null)
     if (calendar) calendar.upcoming = upcomingWas
-    await js(`window.desktop.noteSnapshot([]); true`)
+    await js(`window.desktop.noteSnapshot([]); window.desktop.noteAccount(null); true`)
     shell.refresh()
     if (pop.isVisible()) shell.togglePopover()
   }
