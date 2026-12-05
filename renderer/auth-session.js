@@ -115,9 +115,10 @@
           const tokenToUse = auth.refresh_token
           const expectedUserId = auth.user_id
           const promise = refresh(tokenToUse, { pendingMfa: false, expectedUserId, bumpGeneration: false })
-          refreshInFlight = promise.finally(() => {
-            if (refreshInFlight === promise) refreshInFlight = null
-          })
+            .finally(() => {
+              if (refreshInFlight === promise) refreshInFlight = null
+            })
+          refreshInFlight = promise
         }
         await refreshInFlight
         if (!auth || !auth.mfaVerified || gen !== authGeneration) {

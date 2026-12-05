@@ -458,7 +458,7 @@ window.desktop.onShellCommand?.(async (command) => {
 // when main asks. Main asks this page to record (calendar-record) exactly as Start would, in
 // the Online call setup with the meeting's title, and is told whether it started.
 function pushCalendarAuth() {
-  const value = auth && auth.user_id && auth.access_token
+  const value = auth && auth.mfaVerified && auth.user_id && auth.access_token
     ? { userId: auth.user_id, accessToken: auth.access_token, expiresAt: auth.expires_at }
     : null
   try { window.desktop.calendarAuth?.(value) } catch { /* the calendar is a convenience */ }
@@ -466,7 +466,7 @@ function pushCalendarAuth() {
 }
 
 window.desktop.onCalendarNeedToken?.(() => {
-  if (!auth) { pushCalendarAuth(); return }
+  if (!auth || !auth.mfaVerified) { pushCalendarAuth(); return }
   // getToken renews a token close to expiry, and setAuth hands the new one over.
   getToken().then(() => pushCalendarAuth()).catch(() => {})
 })
@@ -486,7 +486,7 @@ function prepareFromCalendar(command) {
 let calendarStarting = false
 async function recordFromCalendar(command) {
   const answer = (ok, reason) => { try { window.desktop.calendarResult?.({ key: command.key, ok, reason }) } catch { /* main stops waiting */ } }
-  if (!auth) { answer(false, 'signed_out'); return }
+  if (!auth || !auth.mfaVerified) { answer(false, 'signed_out'); return }
   if (rec || calendarStarting) { answer(false, 'busy'); return }
   if ($('recorder-view').classList.contains('hidden')) { answer(false, 'not_ready'); return }
   calendarStarting = true
@@ -510,7 +510,7 @@ window.desktop.onShellCommand?.((command) => {
 // The next few meetings, under New Recording, each with Record. Main sends the list (it is
 // empty while signed out, with reminders off, or without a connected calendar).
 function renderUpcoming(list) {
-  const items = auth && Array.isArray(list) ? list.slice(0, 3) : []
+  const items = auth && auth.mfaVerified && Array.isArray(list) ? list.slice(0, 3) : []
   const ul = $('upcoming-list')
   ul.replaceChildren()
   for (const item of items) {
@@ -548,9 +548,10 @@ function renderCalendarSettings(value) {
 }
 
 function renderCalendarGroup() {
+  const authed = Boolean(auth && auth.mfaVerified)
   const group = $('calendar-group')
-  if (group) group.classList.toggle('hidden', !auth)
-  if (!auth) renderUpcoming([])
+  if (group) group.classList.toggle('hidden', !authed)
+  if (!authed) renderUpcoming([])
 }
 
 async function saveCalendarSettings(change) {

@@ -135,6 +135,7 @@ test('F-23 & F-24: app.js clears password, pauses video, recovers writes, and gu
   assert.match(appSrc, /watchAudioTrackEnd\(rec, 'mic'\)/)
   assert.match(appSrc, /watchAudioTrackEnd\(rec, 'system'\)/)
   assert.match(appSrc, /\$\('login-password'\)\.value = ''/)
+  assert.match(appSrc, /const value = auth && auth\.mfaVerified && auth\.user_id && auth\.access_token/)
   assert.doesNotMatch(appSrc, /localStorage\.getItem\('fn_auto_upload'\)/)
 })
 

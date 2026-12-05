@@ -100,6 +100,53 @@ test('F-29: concurrent getToken() refreshes coalesce into a single network reque
   assert.equal(persisted[persisted.length - 1], 'refresh-2')
 })
 
+test('F-29: refreshInFlight resets after completion so a 2nd expiry triggers a fresh refresh', async () => {
+  let clock = 100000
+  let calls = 0
+  const persisted = []
+  const session = createAuthSession({
+    now: () => clock,
+    persistToken: async (tok) => { persisted.push(tok) },
+    clearToken: async () => {},
+    refreshFetch: async (tok) => {
+      calls += 1
+      if (calls === 2) throw new Error('transient_network')
+      return {
+        user: { id: USER_A },
+        access_token: `access-${calls}`,
+        refresh_token: `refresh-${calls}`,
+        expires_at: Math.floor((clock + 3600000) / 1000),
+      }
+    },
+  })
+
+  session.setAuth({
+    user: { id: USER_A },
+    access_token: 'access-0',
+    refresh_token: 'refresh-0',
+    expires_at: Math.floor((clock + 5000) / 1000),
+  }, { pendingMfa: false, bumpGeneration: true })
+
+  // 1st expiry refresh
+  assert.equal(await session.getToken(), 'access-1')
+  assert.equal(calls, 1)
+
+  // Advance clock past 1st refreshed token's expiry: 2nd refresh fails transiently
+  clock += 3595000
+  await assert.rejects(() => session.getToken(), /transient_network/)
+  assert.equal(calls, 2)
+
+  // Retry after failure must NOT stay stuck on the rejected refreshInFlight promise
+  assert.equal(await session.getToken(), 'access-3')
+  assert.equal(calls, 3)
+
+  // Advance clock past 3rd token's expiry: 4th sequential refresh succeeds
+  clock += 3595000
+  assert.equal(await session.getToken(), 'access-4')
+  assert.equal(calls, 4)
+  assert.equal(persisted[persisted.length - 1], 'refresh-4')
+})
+
 test('F-29: sign-out or account switch mid-refresh discards stale refresh via authGeneration', async () => {
   let clock = 100000
   let resolveFetch
