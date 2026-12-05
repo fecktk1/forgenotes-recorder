@@ -547,8 +547,8 @@ app.whenReady().then(async () => {
   assert.equal(cleanNoteList('nope').length, 0)
   const opened = []
   shell.setOpener((url) => { opened.push(url) })
-  // The recorder page reports the latest notes; the popover lists three of them.
-  await run(main, `window.desktop.noteSnapshot([1, 2, 3, 4].map((n) => ({ id: 'aaaaaaaa-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString(), text: 'never leaves the page' }))); true`)
+  // The recorder page reports the latest notes for the signed-in account; the popover lists three of them.
+  await run(main, `window.desktop.noteAccount(${JSON.stringify(USER)}); window.desktop.noteSnapshot([1, 2, 3, 4].map((n) => ({ id: 'aaaaaaaa-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString(), text: 'never leaves the page' }))); true`)
   await until('the shell to hold the list', () => shell.recentNotes().length === 4)
   assert.equal(JSON.stringify(shell.recentNotes()).includes('never leaves'), false, 'only id, title and time are kept')
   await until('the popover to list them', async () => (await run(popover, `document.querySelectorAll('#notes button').length`)) === 3)
