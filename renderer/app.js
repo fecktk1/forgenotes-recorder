@@ -172,6 +172,16 @@ async function enterRecorderOrMfa() {
     anonKey: CFG.supabaseAnonKey,
     accessToken: auth.access_token,
   })
+  if (check.gate === 'error') {
+    pendingMfaFactorId = null
+    hide('login-view')
+    hide('recorder-view')
+    hide('mfa-view')
+    $('mfa-enroll-error').textContent = check.error || 'Could not verify two-factor status. Check your connection and try again.'
+    show('mfa-enroll-error')
+    show('mfa-enroll-view')
+    return
+  }
   if (check.gate === 'verify') {
     pendingMfaFactorId = check.factorId
     hide('login-view')
@@ -180,6 +190,10 @@ async function enterRecorderOrMfa() {
     $('mfa-code').value = ''
     $('mfa-recovery-code').value = ''
     setMfaRecoveryMode(false)
+    if (!pendingMfaFactorId) {
+      $('mfa-error').textContent = 'Could not load your authenticator info. Click Verify to retry, or use a recovery code.'
+      show('mfa-error')
+    }
     show('mfa-view')
     return
   }
@@ -2467,6 +2481,14 @@ function wireEvents() {
         })
         await refreshSession(auth.refresh_token, { pendingMfa: true })
       } else {
+        if (!pendingMfaFactorId) {
+          const reloaded = await FnMfa.checkMfaGate({
+            supabaseUrl: CFG.supabaseUrl,
+            anonKey: CFG.supabaseAnonKey,
+            accessToken: auth.access_token,
+          })
+          pendingMfaFactorId = reloaded.factorId
+        }
         const upgraded = await FnMfa.verifyTotpCode({
           supabaseUrl: CFG.supabaseUrl,
           anonKey: CFG.supabaseAnonKey,

@@ -73,6 +73,14 @@ test('checkMfaGate respects server enroll/verify gates and falls back to verifie
     fetchFn: mockFetch('none', [{ id: 'f1', factor_type: 'totp', status: 'verified' }]),
   })
   assert.deepEqual(passSso, { gate: 'none', factorId: 'f1' })
+
+  const failClosed = await FnMfa.checkMfaGate({
+    supabaseUrl: 'https://api.thecontentforge.io',
+    anonKey: 'anon',
+    accessToken: aal1,
+    fetchFn: async () => { throw new Error('offline') },
+  })
+  assert.equal(failClosed.gate, 'error')
 })
 
 test('verifyTotpCode runs challenge then verify and redeemRecoveryCode posts action=redeem', async () => {

@@ -103,7 +103,8 @@
       fetchFn(`${base}/auth/v1/user`, { method: 'GET', headers }).catch(() => null),
     ])
 
-    const accessData = accessRes && accessRes.ok ? await accessRes.json().catch(() => null) : null
+    const accessOk = Boolean(accessRes && accessRes.ok)
+    const accessData = accessOk ? await accessRes.json().catch(() => null) : null
     const userData = userRes && userRes.ok ? await userRes.json().catch(() => null) : null
     const factorId = getVerifiedTotpFactorId(userData)
     const aal = getTokenAal(accessToken)
@@ -115,6 +116,13 @@
     }
     if (!isSso && factorId && aal !== 'aal2') {
       return { gate: 'verify', factorId }
+    }
+    if (!accessOk && !isSso && aal !== 'aal2') {
+      return {
+        gate: 'error',
+        factorId,
+        error: 'Could not verify two-factor status. Check your connection and try again.',
+      }
     }
     return { gate: 'none', factorId }
   }
