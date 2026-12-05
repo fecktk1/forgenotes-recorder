@@ -2303,18 +2303,20 @@ function wireEvents() {
     }
   }
   const startOAuthProvider = async (provider) => {
+    if (ssoWaiting) return
     hide('login-error')
+    setSsoWaiting(true)
     const typedEmail = $('login-email').value.trim()
     if (ssoEnabledOnServer && typedEmail.includes('@')) {
       try {
         const policy = await window.desktop.ssoDomainPolicy?.(typedEmail)
         if (policy?.policy === 'enforced') {
+          setSsoWaiting(false)
           $('sso-btn').click()
           return
         }
       } catch { /* fall through to server hook enforcement */ }
     }
-    setSsoWaiting(true)
     try {
       const res = await window.desktop.oauthStart(provider)
       if (!res?.ok) {
