@@ -7,6 +7,8 @@ const crypto = require('node:crypto')
 const FnSignIn = require('./renderer/sign-in-errors')
 
 const SSO_REDIRECT_URL = 'forgenotes-recorder://sso-callback'
+const OAUTH_REDIRECT_URL = 'forgenotes-recorder://auth-callback'
+const OAUTH_PROVIDERS = Object.freeze(['google', 'apple'])
 const SSO_TIMEOUT_MS = 5 * 60 * 1000
 const CODE_MAX_LENGTH = 2048
 const URL_MAX_LENGTH = 4096
@@ -70,22 +72,53 @@ function ssoCallbackError(search, hash) {
   return null
 }
 
-function isSsoCallbackUrl(rawUrl) {
-  if (typeof rawUrl !== 'string') return false
+function oauthErrorMessage(error) {
+  const text = `${error?.error_code || error?.code || error?.error || ''} ${error?.msg || error?.error_description || error?.message || ''}`.toLowerCase()
+  if (/requires single sign-on/.test(text)) {
+    return 'Your organization requires single sign-on. Use Sign in with SSO and your work email.'
+  }
+  if (/outside the domains|sso_email_outside_domains/.test(text)) {
+    return 'That sign-in was refused: your identity provider sent an address outside the domains it is set up for. Ask your IT team.'
+  }
+  if (/forgenotes_sso_link_refused/.test(text)) {
+    return 'That single sign-on account cannot be joined to an existing password account. Ask your team admin.'
+  }
+  if (/access_denied|canceled|cancelled/.test(text)) {
+    return 'Sign-in was canceled.'
+  }
+  if (/provider is not enabled|unsupported provider/.test(text)) {
+    return 'That sign-in method is not available right now. Sign in with your email instead.'
+  }
+  if (/rate limit|too many/.test(text)) {
+    return 'Too many attempts. Wait a minute and try again.'
+  }
+  return 'Sign-in did not finish. Try again, or use your email instead.'
+}
+
+function callbackHostKind(rawUrl) {
+  if (typeof rawUrl !== 'string') return null
   const trimmed = rawUrl.trim()
-  if (!trimmed || trimmed.length > URL_MAX_LENGTH) return false
+  if (!trimmed || trimmed.length > URL_MAX_LENGTH) return null
   try {
     const u = new URL(trimmed)
-    return u.protocol.toLowerCase() === 'forgenotes-recorder:'
-      && u.hostname.toLowerCase() === 'sso-callback'
-      && (u.pathname === '' || u.pathname === '/')
+    if (u.protocol.toLowerCase() !== 'forgenotes-recorder:') return null
+    if (u.pathname !== '' && u.pathname !== '/') return null
+    const host = u.hostname.toLowerCase()
+    if (host === 'sso-callback') return 'sso'
+    if (host === 'auth-callback') return 'oauth'
+    return null
   } catch {
-    return false
+    return null
   }
 }
 
+function isSsoCallbackUrl(rawUrl) {
+  return callbackHostKind(rawUrl) !== null
+}
+
 function parseSsoCallback(rawUrl) {
-  if (!isSsoCallbackUrl(rawUrl)) return null
+  const kind = callbackHostKind(rawUrl)
+  if (!kind) return null
   const u = new URL(rawUrl.trim())
   const params = new URLSearchParams(u.search.replace(/^\?/, ''))
   const fragment = new URLSearchParams(u.hash.replace(/^#/, ''))
@@ -99,7 +132,9 @@ function parseSsoCallback(rawUrl) {
     return {
       ok: false,
       error: rawError,
-      message: 'Single sign-on did not finish. Try again, or ask your team admin to check the setup.',
+      message: kind === 'oauth'
+        ? oauthErrorMessage({ error_code: rawError, error_description: read('error_description') })
+        : 'Single sign-on did not finish. Try again, or ask your team admin to check the setup.',
     }
   }
   const code = read('code')
@@ -107,7 +142,9 @@ function parseSsoCallback(rawUrl) {
     return {
       ok: false,
       error: 'missing_code',
-      message: 'Single sign-on did not finish. Try again, or ask your team admin to check the setup.',
+      message: kind === 'oauth'
+        ? 'Sign-in did not finish. Try again, or use your email instead.'
+        : 'Single sign-on did not finish. Try again, or ask your team admin to check the setup.',
     }
   }
   return { ok: true, code }
@@ -165,6 +202,42 @@ function createSsoManager({
     }
   }
 
+  async function checkDomainPolicy(email) {
+    const domain = ssoDomainFromEmail(email)
+    if (!domain) return { policy: 'none' }
+    const cfg = await readSupabaseConfig()
+    if (!cfg) return { policy: 'none' }
+    try {
+      const res = await fetchFn(`${cfg.supabaseUrl}/rest/v1/rpc/forgenotes_sso_domain_policy`, {
+        method: 'POST',
+        headers: { apikey: cfg.supabaseAnonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ p_domain: domain }),
+      })
+      if (!res.ok) return { policy: 'none' }
+      const data = await res.json().catch(() => 'none')
+      return { policy: data === 'enforced' || data === 'available' ? data : 'none' }
+    } catch {
+      return { policy: 'none' }
+    }
+  }
+
+  async function checkOAuthProviders() {
+    const cfg = await readSupabaseConfig()
+    if (!cfg) return { google: false, apple: false }
+    try {
+      const res = await fetchFn(`${cfg.supabaseUrl}/auth/v1/settings`, {
+        method: 'GET',
+        headers: { apikey: cfg.supabaseAnonKey },
+      })
+      if (!res.ok) return { google: false, apple: false }
+      const data = await res.json().catch(() => ({}))
+      const ext = data?.external || {}
+      return { google: ext.google === true, apple: ext.apple === true }
+    } catch {
+      return { google: false, apple: false }
+    }
+  }
+
   async function start(email) {
     const domain = ssoDomainFromEmail(email)
     if (!domain) return { ok: false, message: 'Enter your work email address.' }
@@ -208,7 +281,7 @@ function createSsoManager({
       notify?.({ status: 'timeout', message: 'Single sign-on timed out. Try again.' })
     }, SSO_TIMEOUT_MS)
 
-    pending = { verifier, timer, startedAt: now() }
+    pending = { verifier, timer, startedAt: now(), kind: 'sso' }
 
     try {
       await openExternal(data.url)
@@ -219,29 +292,77 @@ function createSsoManager({
     return { ok: true }
   }
 
+  async function startOAuth(provider) {
+    const normalized = String(provider || '').trim().toLowerCase()
+    if (!OAUTH_PROVIDERS.includes(normalized)) {
+      return { ok: false, message: 'That sign-in method is not available right now. Sign in with your email instead.' }
+    }
+    const cfg = await readSupabaseConfig()
+    if (!cfg || !/^https:\/\//i.test(cfg.supabaseUrl)) {
+      return { ok: false, message: 'Sign-in did not finish. Try again, or use your email instead.' }
+    }
+
+    clearPending()
+    const { verifier, challenge, method } = generatePkcePair(randomBytesFn)
+    const params = new URLSearchParams({
+      provider: normalized,
+      redirect_to: OAUTH_REDIRECT_URL,
+      code_challenge: challenge,
+      code_challenge_method: method,
+    })
+    const url = `${cfg.supabaseUrl}/auth/v1/authorize?${params.toString()}`
+
+    const timer = setTimeoutFn(() => {
+      if (!pending) return
+      pending = null
+      void log?.(`oauth(${normalized}): timed out waiting for browser callback`)
+      notify?.({ status: 'timeout', message: 'Sign-in timed out. Try again.' })
+    }, SSO_TIMEOUT_MS)
+
+    pending = { verifier, timer, startedAt: now(), kind: 'oauth', provider: normalized }
+
+    try {
+      await openExternal(url)
+    } catch {
+      clearPending()
+      return { ok: false, message: 'Could not open your browser to sign in. Try again.' }
+    }
+    return { ok: true }
+  }
+
   function cancel() {
     clearPending()
     return { ok: true }
   }
 
   async function handleCallbackUrl(rawUrl) {
+    const hostKind = callbackHostKind(rawUrl)
     const parsed = parseSsoCallback(rawUrl)
-    if (!parsed) return false
+    if (!parsed || !hostKind) return false
     try { showMain?.() } catch { /* noop */ }
-    const active = clearPending()
-    if (!active) {
+    if (!pending) {
       void log?.('sso: callback ignored (no pending sign-in)')
       return true
     }
+    if (pending.kind && pending.kind !== hostKind) {
+      void log?.(`sso: callback ignored (expected ${pending.kind}, got ${hostKind})`)
+      return true
+    }
+    const active = clearPending()
     if (!parsed.ok) {
-      void log?.(`sso: callback refused (${parsed.error})`)
+      void log?.(`${hostKind}: callback refused (${parsed.error})`)
       notify?.({ status: 'error', message: parsed.message })
       return true
     }
 
     const cfg = await readSupabaseConfig()
     if (!cfg) {
-      notify?.({ status: 'error', message: 'Single sign-on could not finish. Try again.' })
+      notify?.({
+        status: 'error',
+        message: hostKind === 'oauth'
+          ? 'Sign-in did not finish. Try again, or use your email instead.'
+          : 'Single sign-on could not finish. Try again.',
+      })
       return true
     }
 
@@ -264,8 +385,11 @@ function createSsoManager({
       return true
     }
     if (!res.ok || !data.access_token || !data.refresh_token) {
-      void log?.(['sso: pkce exchange refused HTTP', res.status, data.error_code || data.code || data.error].filter(Boolean).join(' '))
-      notify?.({ status: 'error', message: ssoErrorMessage(data) })
+      void log?.([`${hostKind}: pkce exchange refused HTTP`, res.status, data.error_code || data.code || data.error].filter(Boolean).join(' '))
+      notify?.({
+        status: 'error',
+        message: hostKind === 'oauth' ? oauthErrorMessage(data) : ssoErrorMessage(data),
+      })
       return true
     }
 
@@ -275,7 +399,10 @@ function createSsoManager({
 
   return {
     checkAvailable,
+    checkDomainPolicy,
+    checkOAuthProviders,
     start,
+    startOAuth,
     cancel,
     handleCallbackUrl,
     isPending: () => Boolean(pending),
@@ -284,6 +411,8 @@ function createSsoManager({
 
 module.exports = {
   SSO_REDIRECT_URL,
+  OAUTH_REDIRECT_URL,
+  OAUTH_PROVIDERS,
   SSO_TIMEOUT_MS,
   CODE_MAX_LENGTH,
   URL_MAX_LENGTH,
@@ -291,7 +420,9 @@ module.exports = {
   base64Url,
   generatePkcePair,
   ssoErrorMessage,
+  oauthErrorMessage,
   ssoCallbackError,
+  callbackHostKind,
   isSsoCallbackUrl,
   parseSsoCallback,
   findSsoCallbackArg,

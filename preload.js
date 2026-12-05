@@ -40,10 +40,13 @@ contextBridge.exposeInMainWorld('desktop', {
 
   openExternal: (url) => ipcRenderer.invoke('open:external', url),
 
-  // SAML single sign-on via system browser + PKCE callback.
+  // SAML single sign-on and Google/Apple OAuth via system browser + PKCE callback.
   ssoAvailable: () => ipcRenderer.invoke('sso:available'),
+  ssoDomainPolicy: (email) => ipcRenderer.invoke('sso:domain-policy', email),
   ssoStart: (email) => ipcRenderer.invoke('sso:start', email),
   ssoCancel: () => ipcRenderer.invoke('sso:cancel'),
+  oauthProviders: () => ipcRenderer.invoke('oauth:providers'),
+  oauthStart: (provider) => ipcRenderer.invoke('oauth:start', provider),
   onSsoResult: (cb) => {
     const handler = (_e, result) => cb(result)
     ipcRenderer.on('sso:result', handler)

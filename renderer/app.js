@@ -144,6 +144,8 @@ function setSsoWaiting(waiting) {
   else hide('sso-waiting')
   $('login-btn').disabled = ssoWaiting
   $('sso-btn').disabled = ssoWaiting
+  if ($('google-btn')) $('google-btn').disabled = ssoWaiting
+  if ($('apple-btn')) $('apple-btn').disabled = ssoWaiting
   $('login-email').disabled = ssoWaiting
   $('login-password').disabled = ssoWaiting
 }
@@ -154,13 +156,31 @@ function cancelSsoIfWaiting() {
   void window.desktop.ssoCancel?.()
 }
 
+let ssoEnabledOnServer = false
+
 async function refreshSsoAvailability() {
   try {
     const res = await window.desktop.ssoAvailable?.()
-    if (res?.available === true) show('sso-btn')
+    ssoEnabledOnServer = res?.available === true
+    if (ssoEnabledOnServer) show('sso-btn')
     else hide('sso-btn')
   } catch {
+    ssoEnabledOnServer = false
     hide('sso-btn')
+  }
+  try {
+    const providers = await window.desktop.oauthProviders?.()
+    if ($('google-btn')) {
+      if (providers?.google === true) show('google-btn')
+      else hide('google-btn')
+    }
+    if ($('apple-btn')) {
+      if (providers?.apple === true) show('apple-btn')
+      else hide('apple-btn')
+    }
+  } catch {
+    if ($('google-btn')) hide('google-btn')
+    if ($('apple-btn')) hide('apple-btn')
   }
 }
 
@@ -2282,6 +2302,34 @@ function wireEvents() {
       show('login-error')
     }
   }
+  const startOAuthProvider = async (provider) => {
+    hide('login-error')
+    const typedEmail = $('login-email').value.trim()
+    if (ssoEnabledOnServer && typedEmail.includes('@')) {
+      try {
+        const policy = await window.desktop.ssoDomainPolicy?.(typedEmail)
+        if (policy?.policy === 'enforced') {
+          $('sso-btn').click()
+          return
+        }
+      } catch { /* fall through to server hook enforcement */ }
+    }
+    setSsoWaiting(true)
+    try {
+      const res = await window.desktop.oauthStart(provider)
+      if (!res?.ok) {
+        setSsoWaiting(false)
+        $('login-error').textContent = res?.message || 'Sign-in could not start. Try again.'
+        show('login-error')
+      }
+    } catch {
+      setSsoWaiting(false)
+      $('login-error').textContent = 'Sign-in could not start. Try again.'
+      show('login-error')
+    }
+  }
+  if ($('google-btn')) $('google-btn').onclick = () => startOAuthProvider('google')
+  if ($('apple-btn')) $('apple-btn').onclick = () => startOAuthProvider('apple')
   $('sso-cancel-btn').onclick = () => {
     cancelSsoIfWaiting()
     hide('login-error')

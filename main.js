@@ -527,8 +527,11 @@ const sso = createSsoManager({
   log: appendLog,
 })
 handle('sso:available', () => sso.checkAvailable())
+handle('sso:domain-policy', (_e, email) => sso.checkDomainPolicy(email))
 handle('sso:start', (_e, email) => sso.start(email))
 handle('sso:cancel', () => sso.cancel())
+handle('oauth:providers', () => sso.checkOAuthProviders())
+handle('oauth:start', (_e, provider) => sso.startOAuth(provider))
 const shell = createShell({
   getMainWindow: () => mainWindow,
   isRecorderFrame,
