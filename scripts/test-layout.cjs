@@ -447,7 +447,7 @@ app.whenReady().then(async () => {
   // The window's Coming up (Windows): an ordinary meeting title is shown whole at the default and
   // the smallest width, beside its time and Record.
   if (await js(`typeof renderUpcoming === 'function'`)) {
-    await js(`(() => { auth = { user_id: 'layout-test', access_token: 'x', refresh_token: 'x', expires_at: Date.now() + 3600000, email: '' }; renderUpcoming([
+    await js(`(() => { auth = { user_id: 'layout-test', access_token: 'x', refresh_token: 'x', expires_at: Date.now() + 3600000, email: '', mfaVerified: true }; renderUpcoming([
       { key: 'a', title: 'Customer onboarding call', when: 'Today 2:00 PM' },
       { key: 'b', title: 'Standup', when: 'Today 3:30 PM' },
       { key: 'c', title: ${JSON.stringify(LONG)}, when: 'Tomorrow 9:00 AM' }]); return true })()`)
