@@ -146,5 +146,6 @@ jobs:
             --notes "Internal unsigned Windows NSIS build (automatic updates are disabled in unsigned builds; Windows SmartScreen may require More info -> Run anyway). Production installs should use the signed Microsoft Store package."
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           PKG_VERSION: ${{ needs.build.outputs.version }}
           RELEASE_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}

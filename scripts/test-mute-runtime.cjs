@@ -232,7 +232,7 @@ app.whenReady().then(async () => {
       const answer = name === 'forgenotes-create-session' ? { session: { id: 'mute-test-session', status: 'created' }, chunks: [] } : { ok: true }
       return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
-    auth = { user_id: '11111111-2222-4333-8444-555555555555', access_token: 'test-access', refresh_token: 'test-refresh', expires_at: Date.now() + 3600000, email: '' }
+    auth = { user_id: '11111111-2222-4333-8444-555555555555', access_token: 'test-access', refresh_token: 'test-refresh', expires_at: Date.now() + 3600000, email: '', mfaVerified: true }
     const button = document.createElement('button')
     await retryPending(${JSON.stringify(localId)}, button)
     return calls
