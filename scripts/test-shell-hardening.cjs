@@ -62,6 +62,10 @@ app
     await run('window.desktop.secureClear()')
     assert.equal(fs.existsSync(authFile), false)
 
+    // Non-audio permissions (e.g. geolocation, camera) are denied by the session permission handler.
+    const geoDenied = await run(`new Promise((resolve) => navigator.geolocation.getCurrentPosition(() => resolve(false), () => resolve(true)))`)
+    assert.equal(geoDenied, true, 'geolocation permission is denied')
+
     // Navigation and new windows away from the app are refused.
     await run(`location.href = 'https://example.com/'`)
     await delay(500)

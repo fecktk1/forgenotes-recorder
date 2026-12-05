@@ -80,11 +80,12 @@ function createCalendarService(options) {
   const log = (line) => { try { void options.log(`calendar: ${line}`) } catch { /* diagnostics only */ } }
   const now = options.now || (() => Date.now())
   const fetchImpl = options.fetch || ((...args) => fetch(...args))
-  const settingsFile = path.join(dataDir, 'calendar.json')
-  const handledFile = path.join(dataDir, 'calendar-handled.json')
+  const calendarDir = path.join(dataDir, 'calendar')
+  const settingsFileFor = (userId) => path.join(calendarDir, `${userId}.json`)
+  const handledFileFor = (userId) => path.join(calendarDir, `${userId}-handled.json`)
 
-  let settings = schedule.normalizeSettings(readJson(settingsFile))
-  let handled = readHandled()
+  let settings = schedule.normalizeSettings(null)
+  let handled = {}
   let auth = null // { userId, accessToken, expiresAt }
   let events = []
   let failures = 0
@@ -121,8 +122,9 @@ function createCalendarService(options) {
     }
   }
 
-  function readHandled() {
-    const stored = readJson(handledFile)
+  function readHandled(file) {
+    if (!file) return {}
+    const stored = readJson(file)
     const value = stored && stored.handled && typeof stored.handled === 'object' && !Array.isArray(stored.handled) ? stored.handled : {}
     const clean = {}
     for (const [key, at] of Object.entries(value).slice(0, 1000)) if (typeof key === 'string' && key.length <= 400) clean[key] = Number(at) || 0
@@ -130,9 +132,9 @@ function createCalendarService(options) {
   }
 
   function markHandled(keys) {
-    if (!keys.length) return
+    if (!keys.length || !auth) return
     handled = schedule.remember(handled, keys, now())
-    writeJson(handledFile, { handled })
+    writeJson(handledFileFor(auth.userId), { handled })
   }
 
   // ---------------------------------------------------------------- sign-in
@@ -147,7 +149,10 @@ function createCalendarService(options) {
     tokenWaiters = []
     for (const resolve of waiters) resolve()
     if (changedUser) {
-      // Signed out, or someone else signed in: nothing of the last account's calendar stays.
+      // Signed out, or someone else signed in: nothing of the last account's calendar
+      // or auto-start setting stays. Legacy unscoped calendar.json is never loaded.
+      settings = next ? schedule.normalizeSettings(readJson(settingsFileFor(next.userId))) : schedule.normalizeSettings(null)
+      handled = next ? readHandled(handledFileFor(next.userId)) : {}
       events = []
       fetchedAt = 0
       failures = 0
@@ -457,14 +462,16 @@ function createCalendarService(options) {
     if (was && !recordingNow && active()) setTimeout(tick, 0)
   })
   // request: nothing (read), or { remind, autoStart }.
+  // Settings are strictly per signed-in user; signed-out callers get safe defaults and cannot write.
   handle('calendar:settings', (_event, request) => {
+    if (!auth) return schedule.normalizeSettings(null)
     if (request && typeof request === 'object') {
       const next = { ...settings }
       if (typeof request.remind === 'boolean') next.remind = request.remind
       if (typeof request.autoStart === 'boolean') next.autoStart = request.autoStart
       const before = settings
       settings = schedule.normalizeSettings(next)
-      writeJson(settingsFile, settings)
+      writeJson(settingsFileFor(auth.userId), settings)
       if (before.remind !== settings.remind) sync(settings.remind)
       else tick()
     }

@@ -12,7 +12,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: windows-release-${{ github.ref }}
@@ -22,22 +22,31 @@ jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
 
+      - name: Read package version
+        id: meta
+        shell: bash
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
       - name: Confirm tag matches package version
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
-        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+        run: test "v${{ steps.meta.outputs.version }}" = "$GITHUB_REF_NAME"
 
       - run: npm ci
 
-      - name: Verify capture and local recording storage
+      - name: Verify capture, Store credential guard, and local recording storage
         run: |
           npm run verify
           npm test
@@ -52,7 +61,11 @@ jobs:
           npm run test:surfaces
           npm run test:playback
 
-      - name: Build x64 internal installer
+      # Direct NSIS installer is currently UNSIGNED (no Authenticode certificate wired).
+      # main.js gates electron-updater OFF in unsigned Windows builds until Authenticode
+      # publisher signing (win.publisherName + CSC_LINK) is configured. Production Windows
+      # users should install via the Microsoft Store APPX below (signed & updated by Store).
+      - name: Build x64 unsigned internal NSIS installer
         run: npm run dist:win
         env:
           FORGENOTES_SUPABASE_ANON_KEY: ${{ secrets.FORGENOTES_SUPABASE_ANON_KEY }}
@@ -67,27 +80,24 @@ jobs:
           FORGENOTES_SUPABASE_ANON_KEY: ${{ secrets.FORGENOTES_SUPABASE_ANON_KEY }}
 
       - name: Upload Store package artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: forgenotes-recorder-appx
           path: release/*.appx
           if-no-files-found: error
 
-      - name: Verify installer + auto-update assets, create checksum
+      - name: Verify installer + release metadata, create checksum
         shell: pwsh
         run: |
           $installer = 'release/ForgeNotes-Recorder-Setup.exe'
           if (-not (Test-Path $installer)) { throw "Missing installer: $installer" }
           if ((Get-Item $installer).Length -lt 50MB) { throw 'Installer is unexpectedly small' }
-          # electron-updater in installed apps polls releases/latest/download/latest.yml —
-          # a release without latest.yml + .blockmap silently BREAKS auto-update for every
-          # installed copy (this happened with v0.4.0). Fail the build instead.
-          if (-not (Test-Path 'release/latest.yml')) { throw 'Missing release/latest.yml (auto-update feed)' }
-          if (-not (Test-Path 'release/ForgeNotes-Recorder-Setup.exe.blockmap')) { throw 'Missing installer blockmap (differential auto-update)' }
+          if (-not (Test-Path 'release/latest.yml')) { throw 'Missing release/latest.yml' }
+          if (-not (Test-Path 'release/ForgeNotes-Recorder-Setup.exe.blockmap')) { throw 'Missing installer blockmap' }
           (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower() + '  ForgeNotes-Recorder-Setup.exe' |
             Set-Content 'release/ForgeNotes-Recorder-Setup.exe.sha256' -Encoding ascii
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ForgeNotes-Recorder-Windows-${{ github.sha }}
           path: |
@@ -97,11 +107,24 @@ jobs:
             release/ForgeNotes-Recorder-Setup.exe.sha256
           if-no-files-found: error
 
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ForgeNotes-Recorder-Windows-${{ github.sha }}
+          path: release
+
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
-          # Tag push: publish exactly that tag (--verify-tag, unchanged behavior).
+          # Tag push: publish exactly that tag (--verify-tag).
           # Manual dispatch: publish v<package.json version> and let gh mint the tag
           # at this commit via --target — so releases can be cut from environments
           # that can push branches but not tags.
@@ -109,7 +132,7 @@ jobs:
             TAG="$GITHUB_REF_NAME"
             EXTRA=(--verify-tag)
           else
-            TAG="v$(node -p "require('./package.json').version")"
+            TAG="v${PKG_VERSION}"
             EXTRA=(--target "$GITHUB_SHA")
           fi
           if [[ "$RELEASE_DRAFT" == "true" ]]; then EXTRA+=(--draft); fi
@@ -119,8 +142,10 @@ jobs:
             release/latest.yml \
             release/ForgeNotes-Recorder-Setup.exe.sha256 \
             "${EXTRA[@]}" \
-            --title "$TAG — internal Windows build" \
-            --notes "Internal unsigned Windows build. Windows SmartScreen may require More info → Run anyway."
+            --title "$TAG — internal unsigned Windows build" \
+            --notes "Internal unsigned Windows NSIS build (automatic updates are disabled in unsigned builds; Windows SmartScreen may require More info -> Run anyway). Production installs should use the signed Microsoft Store package."
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PKG_VERSION: ${{ needs.build.outputs.version }}
           RELEASE_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}

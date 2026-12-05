@@ -1,10 +1,35 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
+const crypto = require('node:crypto')
 const { pathToFileURL } = require('node:url')
 const { cleanSpans } = require('./renderer/mic-mute')
 
 // Why a recording ended, as the renderer reports it at Stop.
 const STOP_REASONS = new Set(['manual', 'silence', 'save_failed', 'device_lost'])
+const USER_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+const DEFAULT_RENAME_RETRY_DELAYS_MS = [20, 50, 100, 200, 400]
+
+// Per-account isolation under userData/recordings:
+//   - signed-in user -> <root>/users/<uuid>
+//   - explicit local-only mode -> <root>/local
+// Legacy unscoped directories directly under <root>/<localId> are never read by scoped stores.
+function normalizeRecordingScope(scope) {
+  if (scope === 'local') return 'local'
+  if (typeof scope === 'string' && USER_ID_RE.test(scope)) return scope.toLowerCase()
+  return null
+}
+
+function recordingScopeDir(root, scope) {
+  const normalized = normalizeRecordingScope(scope)
+  if (!normalized) throw new Error('invalid_recording_scope')
+  const base = path.resolve(root)
+  const target = normalized === 'local'
+    ? path.resolve(base, 'local')
+    : path.resolve(base, 'users', normalized)
+  if (!target.startsWith(base + path.sep)) throw new Error('invalid_recording_scope')
+  return target
+}
 
 // The fields a finished recording may add to its meta.json, from the renderer: when it
 // ended (sent to the server as ended_at), why, and the stretches in which the microphone was
@@ -19,8 +44,11 @@ function finishDetails(details) {
   return out
 }
 
-function recordingStore(root) {
+function recordingStore(root, options = {}) {
   root = path.resolve(root)
+  const renameImpl = options.rename || ((src, dst) => fs.rename(src, dst))
+  const retryDelays = Array.isArray(options.renameRetryDelaysMs) ? options.renameRetryDelaysMs : DEFAULT_RENAME_RETRY_DELAYS_MS
+  const sleep = options.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
   const queues = new Map()
   function directory(id) {
     if (!/^[a-zA-Z0-9_-]+$/.test(String(id || ''))) throw new Error('invalid_local_id')
@@ -32,11 +60,27 @@ function recordingStore(root) {
     if (!['mic', 'system', 'mixed', 'video'].includes(s.track) || !Number.isSafeInteger(s.seq) || s.seq < 0) throw new Error('invalid_segment')
     return `${s.track}-${String(s.seq).padStart(4, '0')}.webm`
   }
+  async function renameWithRetries(temp, file) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await renameImpl(temp, file)
+        return
+      } catch (error) {
+        if (!error || !RETRYABLE_RENAME_CODES.has(error.code) || attempt >= retryDelays.length) throw error
+        await sleep(retryDelays[attempt])
+      }
+    }
+  }
   async function atomic(file, data) {
-    const temp = file + '.partial'
-    const handle = await fs.open(temp, 'w')
-    try { await handle.writeFile(data); await handle.sync() } finally { await handle.close() }
-    await fs.rename(temp, file)
+    const temp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.partial`
+    try {
+      const handle = await fs.open(temp, 'w')
+      try { await handle.writeFile(data); await handle.sync() } finally { await handle.close() }
+      await renameWithRetries(temp, file)
+    } catch (error) {
+      await fs.unlink(temp).catch(() => {})
+      throw error
+    }
   }
   async function metadata(id) { return JSON.parse(await fs.readFile(path.join(directory(id), 'meta.json'), 'utf8')) }
   function serialize(id, action) {
@@ -112,6 +156,26 @@ function recordingStore(root) {
     }
     return { meta, files }
   }
-  return { directory, metadata, checkpoint, update, finish, setMutedSpans, readSegment, playback }
+  async function list() {
+    const out = []
+    let entries = []
+    try {
+      entries = await fs.readdir(root, { withFileTypes: true })
+    } catch {
+      return out
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || !/^[a-zA-Z0-9_-]+$/.test(ent.name)) continue
+      try {
+        const meta = JSON.parse(await fs.readFile(path.join(root, ent.name, 'meta.json'), 'utf8'))
+        out.push({ localId: ent.name, meta })
+      } catch {
+        out.push({ localId: ent.name, meta: { title: 'Unreadable recording', state: 'damaged' } })
+      }
+    }
+    out.sort((a, b) => String(b.meta?.createdAt || '').localeCompare(String(a.meta?.createdAt || '')))
+    return out
+  }
+  return { root, directory, metadata, checkpoint, update, finish, setMutedSpans, readSegment, playback, list }
 }
-module.exports = { recordingStore, finishDetails }
+module.exports = { recordingStore, finishDetails, normalizeRecordingScope, recordingScopeDir }

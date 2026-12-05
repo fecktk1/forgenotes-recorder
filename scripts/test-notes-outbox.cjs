@@ -61,19 +61,27 @@ test('stops at the hold limit and keeps what it has', (t) => {
   assert.equal(box.count(), HOLD_MAX)
 })
 
-test('oldest first, and never to another account', (t) => {
+test('oldest first, strictly per account, and legacy unscoped notes never leak to another account', (t) => {
   const box = createOutbox(path.join(folder(t), 'notes-outbox.json'))
   const mine = box.add('mine', A).ref
   const theirs = box.add('theirs', B).ref
-  const signedOut = box.add('written while signed out', null).ref
+  const legacy = box.add('legacy unscoped', null).ref
   assert.equal(box.next(A).ref, mine)
   assert.equal(box.next(B).ref, theirs)
-  assert.equal(box.next(null).ref, signedOut, 'with no account known, only a note that names none')
+  assert.equal(box.next(null), null, 'signed out gets no notes')
+  assert.equal(box.count(A), 1)
+  assert.equal(box.count(B), 1)
+  assert.equal(box.count(null), 0)
+  assert.equal(box.list(A).length, 1)
+  assert.equal(box.list(B).length, 1)
   assert.equal(box.remove(mine), true)
-  assert.equal(box.next(A).ref, signedOut, "a note written while signed out goes to whoever signs in")
-  assert.equal(box.remove(signedOut), true)
-  assert.equal(box.next(A), null)
-  assert.equal(box.count(), 1, "the other account's note is still waiting")
+  assert.equal(box.next(A), null, 'legacy unscoped note must never be handed to account A')
+  assert.equal(box.next(B).ref, theirs)
+  assert.equal(box.remove(theirs), true)
+  assert.equal(box.next(B), null, 'legacy unscoped note must never be handed to account B')
+  assert.equal(box.count(), 1, 'legacy unscoped note remains untouched on disk')
+  assert.equal(box.remove(legacy), true)
+  assert.equal(box.count(), 0)
   assert.equal(box.remove('not-a-ref'), false)
 })
 

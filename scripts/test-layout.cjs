@@ -61,7 +61,7 @@ const seeds = [
 fs.mkdirSync(userData, { recursive: true })
 fs.writeFileSync(path.join(userData, 'window-state.json'), JSON.stringify({ width: 900, height: 520 }))
 for (const seed of seeds) {
-  const dir = path.join(userData, 'recordings', seed.id)
+  const dir = path.join(userData, 'recordings', 'local', seed.id)
   fs.mkdirSync(dir, { recursive: true })
   if (seed.meta) fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(seed.meta))
 }
@@ -302,7 +302,7 @@ app.whenReady().then(async () => {
         { key: 'p3', title: 'Weekly product sync with sales and support', at: soon(125), now: false },
       ]
     }
-    await js(`window.desktop.noteSnapshot([1, 2, 3].map((n) => ({ id: 'bbbbbbbb-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString() }))); true`)
+    await js(`window.desktop.noteAccount('11111111-2222-4333-8444-555555555555'); window.desktop.noteSnapshot([1, 2, 3].map((n) => ({ id: 'bbbbbbbb-1111-4222-8333-44444444444' + n, title: 'Note ' + n, at: new Date().toISOString() }))); true`)
     shell.refresh()
     if (!pop.isVisible()) shell.togglePopover()
     const inPop = (code) => pop.webContents.executeJavaScript(code, true)
@@ -344,7 +344,7 @@ app.whenReady().then(async () => {
     await click('settings-open')
     shell.setTestWorkArea(null)
     if (calendar) calendar.upcoming = upcomingWas
-    await js(`window.desktop.noteSnapshot([]); true`)
+    await js(`window.desktop.noteSnapshot([]); window.desktop.noteAccount(null); true`)
     shell.refresh()
     if (pop.isVisible()) shell.togglePopover()
   }
@@ -447,7 +447,7 @@ app.whenReady().then(async () => {
   // The window's Coming up (Windows): an ordinary meeting title is shown whole at the default and
   // the smallest width, beside its time and Record.
   if (await js(`typeof renderUpcoming === 'function'`)) {
-    await js(`(() => { auth = { user_id: 'layout-test', access_token: 'x', refresh_token: 'x', expires_at: Date.now() + 3600000, email: '' }; renderUpcoming([
+    await js(`(() => { auth = { user_id: 'layout-test', access_token: 'x', refresh_token: 'x', expires_at: Date.now() + 3600000, email: '', mfaVerified: true }; renderUpcoming([
       { key: 'a', title: 'Customer onboarding call', when: 'Today 2:00 PM' },
       { key: 'b', title: 'Standup', when: 'Today 3:30 PM' },
       { key: 'c', title: ${JSON.stringify(LONG)}, when: 'Tomorrow 9:00 AM' }]); return true })()`)

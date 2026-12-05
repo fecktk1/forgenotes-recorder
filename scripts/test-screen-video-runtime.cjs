@@ -103,7 +103,7 @@ app.whenReady().then(async () => {
   await run(`document.getElementById('stop-btn').click(); true`)
   await until('the recording to be saved', () => run(`document.getElementById('start-btn') && !document.getElementById('start-btn').classList.contains('hidden')`), 30000)
 
-  const recordings = path.join(userData, 'recordings')
+  const recordings = path.join(userData, 'recordings', 'local')
   const [dir] = fs.readdirSync(recordings)
   const readMeta = () => JSON.parse(fs.readFileSync(path.join(recordings, dir, 'meta.json'), 'utf8'))
   // The last segment of every track is written after Stop returns the controls.

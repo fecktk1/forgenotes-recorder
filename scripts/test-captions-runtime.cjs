@@ -206,7 +206,7 @@ app.whenReady().then(async () => {
   const hasMute = await run(`Boolean(document.getElementById('mute-btn')) && !document.getElementById('mute-btn').classList.contains('hidden')`)
   console.log(`  ..  this build ${hasMute ? 'has' : 'has no'} Mute`)
 
-  const recordings = path.join(userData, 'recordings')
+  const recordings = path.join(userData, 'recordings', 'local')
   let recordingId = null // the recording in hand, by its own id
   let withCall = false // and whether it records call audio
   async function start(title) {

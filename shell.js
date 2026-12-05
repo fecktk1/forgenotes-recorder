@@ -20,6 +20,7 @@
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
+const crypto = require('node:crypto')
 const { app, BrowserWindow, Menu, Tray, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, screen, shell: desktop } = require('electron')
 const { createOutbox } = require('./notes-outbox')
 
@@ -246,7 +247,20 @@ function createShell(options) {
     if (typeof options.meetings !== 'function') return []
     try { return cleanMeetingList(options.meetings()) } catch { return [] }
   }
-  const shared = () => ({ ...state, muteKey: keyLabel(muteKey), muteShortcut: keyLabel(chosenMuteKey()), popoverMax: popoverMaxHeight(), notes: { waiting: notes().count(), key: keyLabel(noteKey), recent: recentNotes.slice(0, 3) }, meetings: state.signedIn ? meetings() : [] })
+  const accountScope = () => (account ? crypto.createHash('sha256').update(account).digest('hex').slice(0, 16) : null)
+  const shared = () => ({
+    ...state,
+    muteKey: keyLabel(muteKey),
+    muteShortcut: keyLabel(chosenMuteKey()),
+    popoverMax: popoverMaxHeight(),
+    notes: {
+      waiting: account ? notes().count(account) : 0,
+      key: keyLabel(noteKey),
+      recent: state.signedIn && account ? recentNotes.slice(0, 3) : [],
+      scope: accountScope(),
+    },
+    meetings: state.signedIn ? meetings() : [],
+  })
   function broadcast() {
     const next = shared()
     for (const w of surfaces()) w.webContents.send('surface:state', next)
@@ -258,7 +272,7 @@ function createShell(options) {
   let lastPublished = ''
   function publishNotes() {
     if (typeof options.writeNotesSnapshot !== 'function') return
-    const snapshot = { signedIn: Boolean(state.signedIn), key: keyLabel(noteKey), waiting: notes().count(), notes: state.signedIn ? recentNotes : [] }
+    const snapshot = { signedIn: Boolean(state.signedIn), key: keyLabel(noteKey), waiting: account ? notes().count(account) : 0, notes: state.signedIn && account ? recentNotes : [] }
     const text = JSON.stringify(snapshot)
     if (text === lastPublished) return
     lastPublished = text
@@ -551,8 +565,14 @@ function createShell(options) {
   }
 
   // Enter was pressed: keep the note on this computer first, then say so. Only then is it
-  // sent, so nothing typed is ever lost to a connection.
+  // sent, so nothing typed is ever lost to a connection. Requires an active signed-in account
+  // so unscoped notes cannot leak across users.
   function keepNote(event, text) {
+    if (!account) {
+      event.sender.send('surface:note', { ok: false, reason: 'signed_out' })
+      void log('note: not kept (signed_out)')
+      return
+    }
     const kept = notes().add(text, account)
     event.sender.send('surface:note', kept.ok ? { ok: true } : { ok: false, reason: kept.reason })
     if (!kept.ok) { void log(`note: not kept (${kept.reason})`); return }
@@ -564,11 +584,11 @@ function createShell(options) {
   // One note at a time, oldest first, to the recorder page, which holds the sign-in. A note
   // leaves the file only when the page says the server has it.
   function sendNotes() {
-    if (sending || quitting || !state.signedIn) return
+    if (sending || quitting || !state.signedIn || !account) return
     const w = mainWindow()
     const item = w && notes().next(account)
     if (!item) return
-    sending = { ref: item.ref, timer: setTimeout(() => { sending = null; sendNotesLater(NOTE_RETRY_MS) }, NOTE_SEND_MS) }
+    sending = { ref: item.ref, account, timer: setTimeout(() => { sending = null; sendNotesLater(NOTE_RETRY_MS) }, NOTE_SEND_MS) }
     w.webContents.send('shell:command', { type: 'note', ref: item.ref, text: item.text })
   }
 
@@ -595,7 +615,20 @@ function createShell(options) {
   // Who is signed in. A note written under one account is never uploaded to another.
   ipcMain.on('shell:note-account', (event, id) => {
     if (!isRecorderFrame(event.senderFrame)) return
-    account = typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id.toLowerCase() : null
+    const next = typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id.toLowerCase() : null
+    if (next !== account) {
+      if (sending) {
+        clearTimeout(sending.timer)
+        sending = null
+      }
+      if (retryTimer) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+      }
+      recentNotes = []
+    }
+    account = next
+    broadcast()
     sendNotes()
   })
 
@@ -700,7 +733,9 @@ function createShell(options) {
       } else {
         const updater = app.isPackaged ? getUpdater() : null
         if (!updater) {
-          answer = { status: 'unavailable', message: 'Updates are checked in the installed app.' }
+          answer = app.isPackaged && process.platform === 'win32'
+            ? { status: 'unsigned', message: 'Automatic updates are disabled in unsigned builds. Install updates from the Microsoft Store or download the latest release.' }
+            : { status: 'unavailable', message: 'Updates are checked in the installed app.' }
         } else {
           try {
             const result = await updater.checkForUpdates()
