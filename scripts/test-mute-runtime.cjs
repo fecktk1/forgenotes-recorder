@@ -176,7 +176,7 @@ app.whenReady().then(async () => {
   await run(`document.getElementById('stop-btn').click(); true`)
   await until('the recording to be saved', () => run(`!rec && !document.body.classList.contains('is-recording')`), 30000)
 
-  const recordings = path.join(userData, 'recordings')
+  const recordings = path.join(userData, 'recordings', 'local')
   const [localId] = fs.readdirSync(recordings)
   const readMeta = (id) => JSON.parse(fs.readFileSync(path.join(recordings, id, 'meta.json'), 'utf8'))
   await until('meta.json to say saved', () => readMeta(localId).state === 'saved')

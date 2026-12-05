@@ -30,20 +30,43 @@ const ANNOUNCE_START_TIMEOUT_MS = 5000 // the clip never started playing — tel
 
 let CFG = null
 let analytics = null
-let auth = null // { access_token, refresh_token, expires_at(ms), email }
+let auth = null // { access_token, refresh_token, expires_at(ms), email, mfaVerified }
+let authSession = null
+let localMode = false // true only when the user explicitly chose "Record without signing in"
 let rec = null // active recording state
+let startingRecording = false // re-entrancy guard while startRecording() awaits picker/devices
 let preflightMeter = null // live mic meter used by the pre-record device check
+let preflightGeneration = 0 // invalidates stale in-flight runPreflight() device probes
 let announceVoices = { voices: [], defaultId: '' } // from renderer/announce/voices.json
 let announceVoicesLoaded = Promise.resolve() // settles once the voice list has been read
 let announceClip = null // the announcement or preview clip that is playing, if any
 let startMuted = false // the setting "Start with my microphone muted"
 let armedMute = false // the next recording starts muted (the setting, or Mute pressed before Start)
 
+function currentRecordingScope() {
+  if (auth && auth.mfaVerified && auth.user_id) return auth.user_id
+  if (localMode) return 'local'
+  return null
+}
+
+function applyAutoUploadPreference() {
+  const el = $('auto-upload')
+  if (!el) return
+  el.checked = auth && auth.mfaVerified && auth.user_id
+    ? FnAuthSession.readAutoUpload(prefs(), auth.user_id)
+    : false
+}
+
 // ---------------------------------------------------------------- boot
 async function boot() {
   CFG = await window.desktop.getConfig()
   const verEl = $('app-version')
   if (verEl && CFG.version) verEl.textContent = `v${CFG.version}`
+  authSession = FnAuthSession.createAuthSession({
+    refreshFetch: fetchRefreshToken,
+    persistToken: (token) => window.desktop.secureSet(token),
+    clearToken: () => window.desktop.secureClear(),
+  })
   analytics = FnAnalytics.createAnalytics({ rpc: callRpc, platform: 'windows', version: CFG.version || 'unknown' })
   $('analytics-choice').addEventListener('change', async event => {
     const desired = event.target.checked
@@ -53,6 +76,7 @@ async function boot() {
     finally { event.target.disabled = false }
   })
   wireEvents()
+  await window.desktop.setRecordingAccount?.(null)
   if (CFG._parseError || !CFG.supabaseUrl || !CFG.supabaseAnonKey) {
     if (CFG._parseError) {
       const detail = document.querySelector('#config-error p')
@@ -70,9 +94,10 @@ async function boot() {
   void refreshSsoAvailability()
   if (refresh) {
     try {
-      await refreshSession(refresh, { pendingMfa: true })
-      await enterRecorderOrMfa()
+      await refreshSession(refresh, { pendingMfa: true, bumpGeneration: true })
+      await enterRecorderOrMfa({ fromBoot: true })
     } catch {
+      auth = null
       show('login-view')
     }
   } else {
@@ -99,10 +124,11 @@ async function signIn(email, password) {
     await diag(['sign-in refused: HTTP', res.status, data.error_code, data.msg || data.error_description || data.message].filter(Boolean).join(' '))
     throw new Error(FnSignIn.signInFailureMessage(res.status, data))
   }
-  setAuth(data, { pendingMfa: true })
+  localMode = false
+  setAuth(data, { pendingMfa: true, bumpGeneration: true })
 }
 
-async function refreshSession(refreshToken, opts = {}) {
+async function fetchRefreshToken(refreshToken) {
   const res = await fetch(`${CFG.supabaseUrl}/auth/v1/token?grant_type=refresh_token`, {
     method: 'POST',
     headers: { apikey: CFG.supabaseAnonKey, 'Content-Type': 'application/json' },
@@ -112,28 +138,34 @@ async function refreshSession(refreshToken, opts = {}) {
   // A refused key is this build's problem, not the session's: say so instead of "session_expired".
   if (FnSignIn.isAppKeyRefused(res.status, data)) throw new Error(FnSignIn.APP_KEY_REFUSED)
   if (!res.ok || !data.access_token) throw new Error('session_expired')
-  setAuth(data, opts)
+  return data
 }
 
-function publishAuthenticatedSidecars() {
-  if (!auth) return
+async function refreshSession(refreshToken, opts = {}) {
+  const updated = await authSession.refresh(refreshToken, opts)
+  auth = updated
+  if (!opts.pendingMfa && updated && updated.mfaVerified) {
+    await publishAuthenticatedSidecars()
+  }
+  return updated
+}
+
+async function publishAuthenticatedSidecars() {
+  if (!auth || !auth.mfaVerified) return
+  await window.desktop.setRecordingAccount?.(auth.user_id || null)
+  applyAutoUploadPreference()
   pushCalendarAuth()
+  void loadCalendarSettings()
   window.desktop.noteAccount?.(auth.user_id || null)
   scheduleNoteSnapshot(1500)
   void analytics?.identify(auth.user_id).then(value => { $('analytics-choice').checked = value })
+  await refreshPending()
 }
 
-function setAuth(data, { pendingMfa = false } = {}) {
-  auth = {
-    user_id: data.user?.id || auth?.user_id,
-    access_token: data.access_token,
-    refresh_token: data.refresh_token,
-    expires_at: data.expires_at ? data.expires_at * 1000 : Date.now() + (data.expires_in || 3600) * 1000,
-    email: (data.user && data.user.email) || (auth && auth.email) || '',
-  }
-  window.desktop.secureSet(data.refresh_token)
+function setAuth(data, { pendingMfa = false, bumpGeneration = false } = {}) {
+  auth = authSession.setAuth(data, { pendingMfa, bumpGeneration })
   if (!pendingMfa) {
-    publishAuthenticatedSidecars()
+    void publishAuthenticatedSidecars()
   }
 }
 
@@ -162,16 +194,18 @@ function setMfaRecoveryMode(useRecovery) {
   }
 }
 
-async function enterRecorderOrMfa() {
+async function enterRecorderOrMfa({ fromBoot = false } = {}) {
   if (!auth?.access_token) {
     await enterRecorder()
     return
   }
+  const gen = authSession.generation()
   const check = await FnMfa.checkMfaGate({
     supabaseUrl: CFG.supabaseUrl,
     anonKey: CFG.supabaseAnonKey,
     accessToken: auth.access_token,
   })
+  if (gen !== authSession.generation() || !auth) return
   if (check.gate === 'error') {
     pendingMfaFactorId = null
     hide('login-view')
@@ -183,6 +217,8 @@ async function enterRecorderOrMfa() {
     return
   }
   if (check.gate === 'verify') {
+    if (fromBoot) await window.desktop.secureClear()
+    await window.desktop.setRecordingAccount?.(null)
     pendingMfaFactorId = check.factorId
     hide('login-view')
     hide('recorder-view')
@@ -198,6 +234,8 @@ async function enterRecorderOrMfa() {
     return
   }
   if (check.gate === 'enroll') {
+    if (fromBoot) await window.desktop.secureClear()
+    await window.desktop.setRecordingAccount?.(null)
     pendingMfaFactorId = null
     hide('login-view')
     hide('recorder-view')
@@ -207,14 +245,23 @@ async function enterRecorderOrMfa() {
     return
   }
   pendingMfaFactorId = null
+  $('mfa-code').value = ''
+  $('mfa-recovery-code').value = ''
   hide('mfa-view')
   hide('mfa-enroll-view')
-  publishAuthenticatedSidecars()
+  auth = await authSession.completeMfa()
+  await publishAuthenticatedSidecars()
   await enterRecorder()
 }
 
 async function getToken() {
   if (!auth) throw new Error('Not signed in')
+  // Compatibility for runtime tests that inject a synthetic `auth` object directly.
+  if (authSession && authSession.get() === auth) {
+    const token = await authSession.getToken()
+    auth = authSession.get()
+    return token
+  }
   if (Date.now() > auth.expires_at - 60000) await refreshSession(auth.refresh_token)
   return auth.access_token
 }
@@ -271,18 +318,31 @@ async function signOut() {
   cancelSsoIfWaiting()
   analytics?.reset()
   $('analytics-choice').checked = false
+  if ($('login-password')) $('login-password').value = ''
+  if ($('mfa-code')) $('mfa-code').value = ''
+  if ($('mfa-recovery-code')) $('mfa-recovery-code').value = ''
+  localMode = false
+  if (authSession) await authSession.signOut()
+  else await window.desktop.secureClear()
   auth = null
+  applyAutoUploadPreference()
+  screenVideoPlan = false
+  renderScreenVideo()
+  renderSilenceSetting(FnSilence.SILENCE_DEFAULT_MINUTES)
+  renderCalendarSettings({ remind: true, autoStart: false })
   pushCalendarAuth()
   window.desktop.noteAccount?.(null)
   window.desktop.noteSnapshot?.([])
+  await window.desktop.setRecordingAccount?.(null)
+  stopLocalPlayback()
   stopPreflightMeter()
-  await window.desktop.secureClear()
   pendingMfaFactorId = null
   hide('recorder-view')
   hide('mfa-view')
   hide('mfa-enroll-view')
   show('login-view')
   renderMute()
+  await refreshPending()
 }
 
 // ---------------------------------------------------------------- edge fn call
@@ -680,12 +740,17 @@ function setPreflightRow(id, state, label, detail) {
   renderMute()
 }
 
-function stopPreflightMeter() {
+function clearPreflightMeter() {
   if (preflightMeter) { preflightMeter.stop(); preflightMeter = null }
 }
 
+function stopPreflightMeter() {
+  preflightGeneration += 1
+  clearPreflightMeter()
+}
+
 function startPreflightMeter(stream) {
-  stopPreflightMeter()
+  clearPreflightMeter()
   let ctx
   try { ctx = new AudioContext() } catch { return }
   const src = ctx.createMediaStreamSource(stream)
@@ -718,7 +783,10 @@ function startPreflightMeter(stream) {
 }
 
 async function runPreflight() {
-  if (rec) return // don't probe devices mid-recording
+  if (rec || startingRecording) return // don't probe devices mid-recording
+  const gen = ++preflightGeneration
+  const stale = () => gen !== preflightGeneration || Boolean(rec) || startingRecording || $('recorder-view').classList.contains('hidden')
+  clearPreflightMeter()
   setPreflightRow('mic', 'checking', 'Microphone', 'Checking…')
   setPreflightRow('output', 'checking', 'Call audio output', 'Checking…')
   setPreflightRow('disk', 'checking', 'Disk space', 'Checking…')
@@ -729,28 +797,38 @@ async function runPreflight() {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { deviceId: micId ? { exact: micId } : undefined, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     })
+    if (stale()) {
+      stream.getTracks().forEach((t) => t.stop())
+      return
+    }
     startPreflightMeter(stream)
     setPreflightRow('mic', 'ok', 'Microphone', 'Speak and watch the level move.')
   } catch (e) {
+    if (stale()) return
     setPreflightRow('mic', 'fail', 'Microphone', `Not available (${e.name || e.message}). Allow microphone access in Windows Settings → Privacy → Microphone, then re-check.`)
   }
 
+  if (stale()) return
   if (captureProfile() === 'room_single_mic') {
     setPreflightRow('output', 'ok', 'Recording setup', 'Room microphone only. Call audio is not needed.')
   } else {
     // Output device: needed so system/call audio can be captured (loopback) at Start.
     try {
       const outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput')
+      if (stale()) return
       if (outs.length) setPreflightRow('output', 'ok', 'Call audio output', 'The call must play through your default Windows output device.')
       else setPreflightRow('output', 'warn', 'Call audio output', 'No output device detected. Call audio may not be recorded.')
     } catch {
+      if (stale()) return
       setPreflightRow('output', 'warn', 'Call audio output', 'Could not check output devices.')
     }
   }
 
+  if (stale()) return
   // Disk space on the recordings volume (long meetings write a lot before upload).
   try {
     const info = await window.desktop.diskFree()
+    if (stale()) return
     if (info && typeof info.freeBytes === 'number') {
       const gb = info.freeBytes / (1024 ** 3)
       const label = `${gb.toFixed(1)} GB free`
@@ -761,6 +839,7 @@ async function runPreflight() {
       setPreflightRow('disk', 'skip', 'Disk space', 'Could not read free space (recording still works).')
     }
   } catch {
+    if (stale()) return
     setPreflightRow('disk', 'skip', 'Disk space', 'Could not read free space (recording still works).')
   }
 }
@@ -812,7 +891,7 @@ function setupMeters(micStream, systemStream) {
   try {
     ctx = new AudioContext()
   } catch {
-    return { stop() {}, read() { return null }, chime() {}, audioMs() { return undefined } }
+    return { stop() {}, replace() {}, read() { return null }, chime() {}, audioMs() { return undefined } }
   }
   const make = (stream, fillId, track) => {
     if (!stream) return null
@@ -823,7 +902,7 @@ function setupMeters(micStream, systemStream) {
     const room = ctx.createAnalyser()
     room.fftSize = ROOM_SAMPLES
     src.connect(room)
-    return { analyser, data: new Uint8Array(analyser.fftSize), fillId, track, room, samples: new Float32Array(room.fftSize) }
+    return { src, analyser, data: new Uint8Array(analyser.fftSize), fillId, track, room, samples: new Float32Array(room.fftSize) }
   }
   const meters = [make(micStream, 'meter-mic', 'mic'), make(systemStream, 'meter-system', 'system')].filter(Boolean)
   let readAt = ctx.currentTime
@@ -851,6 +930,23 @@ function setupMeters(micStream, systemStream) {
         const el = document.getElementById(id)
         if (el) el.style.width = '0%'
       }
+    },
+    replace(track, stream) {
+      const idx = meters.findIndex((m) => m.track === track)
+      if (idx >= 0) {
+        try { meters[idx].src.disconnect() } catch { /* already disconnected */ }
+        meters.splice(idx, 1)
+      }
+      const fillId = track === 'system' ? 'meter-system' : 'meter-mic'
+      if (!stream) {
+        const el = document.getElementById(fillId)
+        if (el) el.style.width = '0%'
+        return
+      }
+      try {
+        const next = make(stream, fillId, track)
+        if (next) meters.push(next)
+      } catch { /* meter tap is non-fatal */ }
     },
     // The audio clock in ms: it advances only while audio flows (not while the computer
     // sleeps), which tells a sleep from timers that were only late.
@@ -1158,11 +1254,14 @@ function bankSegment(current, track, blob, startOffsetMs, durationMs) {
   current.nextSeq[track] = seq + 1
   const entry = { track, seq, startOffsetMs, durationMs }
   current.segments.push(entry)
-  const writing = current.writes.then(async () => {
+  // Recover the chain after a rejected checkpoint so remaining final segments still write
+  // and finishRecording() is never skipped because of an earlier failure.
+  const writing = current.writes.catch(() => {}).then(async () => {
     await window.desktop.checkpoint(current.localId, { ...current.meta, createdAt: new Date(current.startedAt).toISOString() }, { ...entry, data: await blob.arrayBuffer() })
   })
-  current.writes = writing
+  current.writes = writing.catch(() => {})
   writing.catch((e) => {
+    void diag(`${current.localId}: checkpoint failed for ${track}-${seq}: ${(e && e.message) || e}`)
     if (current.saveError) return
     current.saveError = e
     setStatus('Local saving failed. Capture is stopping; completed checkpoints remain on disk. ' + e.message, 'error')
@@ -1176,20 +1275,29 @@ function offsetNow(current) {
   return current.clock.elapsed(Date.now())
 }
 
-function startTrackSegment(current, track, stream) {
-  if (!stream) return null
-  const chunks = []
-  const startOffsetMs = offsetNow(current)
+// A stream whose track has ended (device unplugged, Bluetooth profile switch, capture lost)
+// cannot be recorded: that track simply has no segment until reopened (reacquireAudioTrack).
+function startTrackSegment(current, track, stream, sharedOffsetMs = null) {
   const video = track === FnScreenVideo.TRACK
+  if (video ? !videoLive(current) : !streamLive(stream)) return null
+  const chunks = []
+  const startOffsetMs = sharedOffsetMs !== null ? sharedOffsetMs : offsetNow(current)
   const type = video ? (current.videoMime || 'video/webm') : (current.mime || 'audio/webm')
-  const recorder = video
-    ? new MediaRecorder(stream, FnScreenVideo.recorderOptions(current.videoMime))
-    : new MediaRecorder(stream, current.mime ? { mimeType: current.mime } : undefined)
+  let recorder
+  try {
+    recorder = video
+      ? new MediaRecorder(stream, FnScreenVideo.recorderOptions(current.videoMime))
+      : new MediaRecorder(stream, current.mime ? { mimeType: current.mime } : undefined)
+  } catch (e) {
+    void diag(`capture: could not start a ${track} segment (${(e && e.message) || e})`)
+    return null
+  }
   const seg = { recorder, chunks, startOffsetMs, endOffsetMs: null, done: null }
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size) chunks.push(e.data)
   }
   seg.done = new Promise((resolve) => {
+    // Also runs when the track ends by itself: what was captured up to then is kept.
     recorder.onstop = () => {
       const blob = new Blob(chunks, { type })
       // The end is fixed when the segment is ended (endTrackSegment), not when the encoder
@@ -1199,11 +1307,16 @@ function startTrackSegment(current, track, stream) {
       resolve()
     }
   })
+  try {
+    recorder.start(1000)
+  } catch (e) {
+    void diag(`capture: could not start a ${track} segment (${(e && e.message) || e})`)
+    return null
+  }
   // Stop waits for every segment still being closed (one ended at a suspend may only
   // finish after the computer wakes), so nothing is banked after the recording is finished.
   current.closing.add(seg.done)
   seg.done.then(() => current.closing.delete(seg.done))
-  recorder.start(1000)
   return seg
 }
 
@@ -1212,14 +1325,19 @@ function endTrackSegment(seg, endOffsetMs) {
   if (!seg || !seg.recorder) return Promise.resolve()
   if (seg.endOffsetMs === null) seg.endOffsetMs = endOffsetMs
   if (seg.recorder.state === 'inactive') return seg.done
-  seg.recorder.stop()
+  try {
+    seg.recorder.stop()
+  } catch (e) {
+    void diag(`capture: could not stop segment (${(e && e.message) || e})`)
+  }
   return seg.done
 }
 
 function startSegments(current) {
-  current.mic = startTrackSegment(current, 'mic', current.micStream)
-  current.system = startTrackSegment(current, 'system', current.systemStream)
-  current.video = videoLive(current) ? startTrackSegment(current, FnScreenVideo.TRACK, current.videoStream) : null
+  const at = offsetNow(current)
+  current.mic = startTrackSegment(current, 'mic', current.micStream, at)
+  current.system = startTrackSegment(current, 'system', current.systemStream, at)
+  current.video = videoLive(current) ? startTrackSegment(current, FnScreenVideo.TRACK, current.videoStream, at) : null
   current.live = true
   current.segmentStartedAt = Date.now()
   current.muteChangedWhilePaused = false
@@ -1236,13 +1354,143 @@ function endSegments(current) {
   return Promise.all(ending.map((seg) => endTrackSegment(seg, at)))
 }
 
+const REACQUIRE_DELAYS_MS = [500, 1500, 3000]
+
+async function openWindowsMicStream(micId) {
+  return navigator.mediaDevices.getUserMedia({
+    audio: {
+      deviceId: micId ? { exact: micId } : undefined,
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    },
+  })
+}
+
+async function openWindowsSystemStream() {
+  const disp = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+  disp.getVideoTracks().forEach((t) => t.stop())
+  const audioTracks = disp.getAudioTracks()
+  if (!audioTracks.length) return null
+  return new MediaStream(audioTracks)
+}
+
+function adoptAudioStream(current, kind, stream) {
+  const old = current[`${kind}Stream`]
+  if (old) old.getTracks().forEach((t) => t.stop())
+  current[`${kind}Stream`] = stream
+  if (kind === 'mic' && current.mute && current.mute.muted()) setMicTracks(current, false)
+  current.streams.push(stream)
+  watchAudioTrackEnd(current, kind)
+  if (current.live) {
+    void endTrackSegment(current[kind], offsetNow(current))
+    current[kind] = startTrackSegment(current, kind, stream)
+    if (current.paused && current[kind]) {
+      try { current[kind].recorder.pause() } catch { /* noop */ }
+    }
+  }
+  if (current.meters && typeof current.meters.replace === 'function') current.meters.replace(kind, stream)
+  if (kind === 'system') {
+    const sysEl = $('cap-system')
+    sayCallAudio(sysEl, 'Call audio: capturing')
+    sysEl.className = 'cap ok'
+  }
+  syncSilenceHold(current)
+  renderMute()
+}
+
+async function reacquireAudioTrack(current, kind) {
+  if (!current || rec !== current || current.stopping || current.clock.asleep()) return
+  if (current.reacquiring[kind]) return
+  current.reacquiring[kind] = true
+  let reopened = false
+  try {
+    for (let attempt = 0; attempt < REACQUIRE_DELAYS_MS.length; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, REACQUIRE_DELAYS_MS[attempt]))
+      if (rec !== current || current.stopping || current.clock.asleep()) return
+      let stream = null
+      try {
+        if (kind === 'mic') {
+          // Last attempt falls back to system default mic if the chosen device was unplugged.
+          stream = await openWindowsMicStream(attempt < REACQUIRE_DELAYS_MS.length - 1 ? current.micId : '')
+        } else if (kind === 'system' && current.wantSystem) {
+          stream = await openWindowsSystemStream()
+        }
+      } catch (e) {
+        await diag(`capture: reopening ${kind} failed on attempt ${attempt + 1} (${(e && e.name) || ''} ${(e && e.message) || e})`)
+        stream = null
+      }
+      if (!stream || !streamLive(stream)) {
+        if (stream) stream.getTracks().forEach((t) => t.stop())
+        continue
+      }
+      if (rec !== current || current.stopping) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
+      adoptAudioStream(current, kind, stream)
+      reopened = true
+      await diag(`capture: ${kind} reopened on attempt ${attempt + 1}; recording continues in a new segment`)
+      return
+    }
+  } finally {
+    current.reacquiring[kind] = false
+    if (!reopened && rec === current && !current.stopping && !current.clock.asleep()) {
+      void diag(`capture: ${kind} could not be reopened`)
+      if (kind === 'system') {
+        current.systemStream = null
+        if (current.meters && typeof current.meters.replace === 'function') current.meters.replace('system', null)
+        const sysEl = $('cap-system')
+        sayCallAudio(sysEl, 'Call audio: NOT captured, mic only')
+        sysEl.className = 'cap bad'
+        setStatus('Call audio stopped and could not be reconnected. Recording the microphone only.', 'warn')
+        syncSilenceHold(current)
+        renderMute()
+      } else if (kind === 'mic') {
+        current.micStream = null
+        if (current.meters && typeof current.meters.replace === 'function') current.meters.replace('mic', null)
+        if (streamLive(current.systemStream)) {
+          setStatus('Microphone disconnected and could not be reconnected. Call audio continues recording.', 'warn')
+        } else {
+          void stopRecording('device_lost')
+        }
+      }
+    }
+  }
+}
+
+function onAudioTrackEnded(current, kind) {
+  if (rec !== current || current.stopping || current.clock.asleep()) return
+  void diag(`${current.localId}: ${kind} audio track ended unexpectedly; attempting recovery`)
+  if (current[kind]) {
+    const seg = current[kind]
+    current[kind] = null
+    void endTrackSegment(seg, offsetNow(current))
+  }
+  void reacquireAudioTrack(current, kind)
+}
+
+function watchAudioTrackEnd(current, kind) {
+  const stream = current[`${kind}Stream`]
+  if (!stream) return
+  for (const track of stream.getAudioTracks()) {
+    track.addEventListener('ended', () => onAudioTrackEnded(current, kind), { once: true })
+  }
+}
+
 // Rotate every ROTATE_MS: stop the current segment recorders (their onstop banks the
 // segment) and immediately start fresh ones. The ~ms gap is negligible for transcription.
 function rotate() {
   const current = rec
   if (!current || current.paused || current.stopping || !current.live) return
+  if (current.micStream && !streamLive(current.micStream)) void reacquireAudioTrack(current, 'mic')
+  if (current.systemStream && !streamLive(current.systemStream)) void reacquireAudioTrack(current, 'system')
   void endSegments(current)
-  startSegments(current)
+  try {
+    startSegments(current)
+  } catch (e) {
+    void diag(`${current.localId}: rotation could not restart segments: ${(e && e.message) || e}`)
+  }
 }
 
 // ---------------------------------------------------------------- mute my microphone
@@ -1442,195 +1690,210 @@ function heartbeat() {
 }
 
 async function startRecording() {
-  setStatus('', null)
-  showAnnounceNote(false)
-  showStopNote('')
-  stopAnnounceClip() // a voice preview must not run into the recording
-  hide('open-link')
-  stopLocalPlayback()
-  stopPreflightMeter() // release the preflight mic before opening the recording streams
-  const micId = $('mic').value
-  const profile = captureProfile()
-  const wantSystem = profile === 'remote_dual_track' && $('system').checked
-  // Record video: the window or screen is picked before anything is opened. Cancel does not
-  // start the recording; "Record without video" starts it with audio only.
-  let videoSource = null
-  if (screenVideoWanted()) {
-    const pick = await pickScreenSource()
-    if (!pick) { setStatus('Not started.', null); return }
-    if (pick !== 'audio') videoSource = pick
-  }
-
-  let micStream
+  if (rec || startingRecording) return
+  startingRecording = true
+  $('start-btn').disabled = true
   try {
-    micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        deviceId: micId ? { exact: micId } : undefined,
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-      },
-    })
-  } catch (e) {
-    setStatus(`Could not open the microphone: ${e.message}`, 'error')
-    return
-  }
-
-  let systemStream = null
-  let videoStream = null
-  let warning = null
-  if (wantSystem || videoSource) {
-    try {
-      // The main process answers with the picked window or screen when there is one
-      // (screen:choose holds it for this one request), else with a screen whose video is dropped.
-      if (videoSource) await window.desktop.chooseScreenSource(videoSource.id)
-      const disp = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
-      const videoTracks = disp.getVideoTracks()
-      // Only the person's pick is ever recorded: when it was gone, main answered with a screen
-      // for the call audio, and that video is dropped here.
-      const grant = videoSource ? await window.desktop.screenGrant().catch(() => null) : null
-      if (videoSource && !(grant && grant.honoured)) {
-        warning = `The window you picked (${videoSource.name}) is no longer there. Recording without video.`
-        void diag('the picked window or screen was gone at Start; no video recorded')
-        videoSource = null
-      }
-      if (videoSource && videoTracks.length) {
-        for (const t of videoTracks) {
-          try { await t.applyConstraints(FnScreenVideo.trackConstraints()) } catch (e) { void diag(`video constraints not applied: ${e.message}`) }
-        }
-        videoStream = new MediaStream(videoTracks)
-      } else {
-        videoTracks.forEach((t) => t.stop()) // audio only
-      }
-      const audioTracks = wantSystem ? disp.getAudioTracks() : []
-      if (!wantSystem) disp.getAudioTracks().forEach((t) => t.stop())
-      console.log(
-        '[forgenotes] getDisplayMedia tracks:',
-        disp.getTracks().map((t) => `${t.kind}:${t.label || '(no label)'}`),
-      )
-      if (!wantSystem) {
-        // Video only: the call audio was not asked for.
-      } else if (audioTracks.length) {
-        systemStream = new MediaStream(audioTracks)
-        console.log('[forgenotes] system-audio track settings:', audioTracks[0].getSettings())
-      } else {
-        warning =
-          'Windows returned no call audio. Recording the microphone only. Make sure the call plays through your DEFAULT Windows output device.'
-        console.warn('[forgenotes] getDisplayMedia returned no audio track')
-      }
-    } catch (e) {
-      warning = videoSource
-        ? `The window or screen could not be captured (${e.name}: ${e.message}). Recording the microphone only.`
-        : `System audio was unavailable (${e.name}: ${e.message}). Recording the microphone only.`
-      console.error('[forgenotes] getDisplayMedia failed:', e)
+    setStatus('', null)
+    showAnnounceNote(false)
+    showStopNote('')
+    stopAnnounceClip() // a voice preview must not run into the recording
+    hide('open-link')
+    stopLocalPlayback()
+    stopPreflightMeter() // release the preflight mic before opening the recording streams
+    const micId = $('mic').value
+    const profile = captureProfile()
+    const wantSystem = profile === 'remote_dual_track' && $('system').checked
+    // Record video: the window or screen is picked before anything is opened. Cancel does not
+    // start the recording; "Record without video" starts it with audio only.
+    let videoSource = null
+    if (screenVideoWanted()) {
+      const pick = await pickScreenSource()
+      if (!pick || $('recorder-view').classList.contains('hidden')) { setStatus('Not started.', null); return }
+      if (pick !== 'audio') videoSource = pick
     }
-  }
 
-  const mime = pickMime()
-  const startedAt = Date.now()
-  rec = {
-    localId: `rec_${startedAt}`,
-    micStream,
-    systemStream,
-    videoStream,
-    videoName: videoSource ? videoSource.name : null,
-    videoMime: videoStream ? FnScreenVideo.pickVideoMime((m) => MediaRecorder.isTypeSupported(m)) : '',
-    streams: [micStream, systemStream, videoStream].filter(Boolean),
-    mime: mime || 'audio/webm',
-    startedAt,
-    // Counts captured time only: stops while paused and while the computer is asleep.
-    clock: FnCaptureClock.createCaptureClock(startedAt),
-    paused: false,
-    meta: {
-      title: $('title').value.trim(),
-      source_type: $('source').value,
-      capture_profile: profile,
-      visibility: $('visibility').value,
-      template_key: $('template').value,
-      // When recording began, kept with the local copy and sent as started_at, however
-      // late (or after however many restarts) the upload happens.
-      startedAt: new Date(startedAt).toISOString(),
-    },
-    mic: null,
-    system: null,
-    video: null,
-    live: false,
-    segmentStartedAt: 0,
-    closing: new Set(),
-    segments: [],
-    nextSeq: {},
-    writes: Promise.resolve(),
-    saveError: null,
-    rotateTimer: null,
-    timer: null,
-    meters: null,
-    plan: FnSilence.silencePlan(0),
-    silence: null,
-    silenceHeld: false, // the silence timer stands still (paused, or muted with no call audio)
-    previousTitle: null,
-    stopping: false,
-    // Mute my microphone: Online call recordings only, starting from the setting (or the
-    // Mute button pressed before Start).
-    canMute: FnMicMute.canMute(profile),
-    mute: FnMicMute.createMuteSpans(),
-    muteChangedWhilePaused: false,
-  }
-  rec.meta.micMutedSpans = []
-  if (rec.canMute && armedMute) {
-    // Before the first segment starts: not one sample from the microphone is recorded.
-    setMicTracks(rec, false)
-    rec.mute.mute(0)
-    rec.meta.micMutedSpans = rec.mute.spans()
-    void diag(`${rec.localId}: recording starts with the microphone muted`)
-  }
-  if (videoStream) {
-    const current = rec
-    for (const t of videoStream.getVideoTracks()) t.onended = () => onVideoEnded(current)
-    rec.meta.video = { name: videoSource.name }
-  }
-  startSegments(rec)
-  void analytics?.capture('recording_started')
-  rec.rotateTimer = setInterval(rotate, ROTATE_MS)
+    let micStream
+    try {
+      micStream = await openWindowsMicStream(micId)
+    } catch (e) {
+      setStatus(`Could not open the microphone: ${e.message}`, 'error')
+      return
+    }
+    if ($('recorder-view').classList.contains('hidden')) {
+      micStream.getTracks().forEach((t) => t.stop())
+      return
+    }
 
-  // Capture is live — say the notice now so it is part of the recording. Only here, on a
-  // fresh start: resuming from pause and segment rotation never repeat it. This runs well
-  // after stopLocalPlayback() above, which only touches the saved-recording player.
-  // Fire-and-forget: it must never delay or endanger the recording.
-  if (announceEnabled()) void announceRecording(rec)
+    let systemStream = null
+    let videoStream = null
+    let warning = null
+    if (wantSystem || videoSource) {
+      try {
+        // The main process answers with the picked window or screen when there is one
+        // (screen:choose holds it for this one request), else with a screen whose video is dropped.
+        if (videoSource) await window.desktop.chooseScreenSource(videoSource.id)
+        const disp = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+        if ($('recorder-view').classList.contains('hidden')) {
+          disp.getTracks().forEach((t) => t.stop())
+          micStream.getTracks().forEach((t) => t.stop())
+          return
+        }
+        const videoTracks = disp.getVideoTracks()
+        // Only the person's pick is ever recorded: when it was gone, main answered with a screen
+        // for the call audio, and that video is dropped here.
+        const grant = videoSource ? await window.desktop.screenGrant().catch(() => null) : null
+        if (videoSource && !(grant && grant.honoured)) {
+          warning = `The window you picked (${videoSource.name}) is no longer there. Recording without video.`
+          void diag('the picked window or screen was gone at Start; no video recorded')
+          videoSource = null
+        }
+        if (videoSource && videoTracks.length) {
+          for (const t of videoTracks) {
+            try { await t.applyConstraints(FnScreenVideo.trackConstraints()) } catch (e) { void diag(`video constraints not applied: ${e.message}`) }
+          }
+          videoStream = new MediaStream(videoTracks)
+        } else {
+          videoTracks.forEach((t) => t.stop()) // audio only
+        }
+        const audioTracks = wantSystem ? disp.getAudioTracks() : []
+        if (!wantSystem) disp.getAudioTracks().forEach((t) => t.stop())
+        console.log(
+          '[forgenotes] getDisplayMedia tracks:',
+          disp.getTracks().map((t) => `${t.kind}:${t.label || '(no label)'}`),
+        )
+        if (!wantSystem) {
+          // Video only: the call audio was not asked for.
+        } else if (audioTracks.length) {
+          systemStream = new MediaStream(audioTracks)
+          console.log('[forgenotes] system-audio track settings:', audioTracks[0].getSettings())
+        } else {
+          warning =
+            'Windows returned no call audio. Recording the microphone only. Make sure the call plays through your DEFAULT Windows output device.'
+          console.warn('[forgenotes] getDisplayMedia returned no audio track')
+        }
+      } catch (e) {
+        warning = videoSource
+          ? `The window or screen could not be captured (${e.name}: ${e.message}). Recording the microphone only.`
+          : `System audio was unavailable (${e.name}: ${e.message}). Recording the microphone only.`
+        console.error('[forgenotes] getDisplayMedia failed:', e)
+      }
+    }
 
-  if (warning) setStatus(warning, 'warn')
+    const mime = pickMime()
+    const startedAt = Date.now()
+    rec = {
+      localId: `rec_${startedAt}`,
+      micId,
+      wantSystem,
+      reacquiring: {},
+      micStream,
+      systemStream,
+      videoStream,
+      videoName: videoSource ? videoSource.name : null,
+      videoMime: videoStream ? FnScreenVideo.pickVideoMime((m) => MediaRecorder.isTypeSupported(m)) : '',
+      streams: [micStream, systemStream, videoStream].filter(Boolean),
+      mime: mime || 'audio/webm',
+      startedAt,
+      // Counts captured time only: stops while paused and while the computer is asleep.
+      clock: FnCaptureClock.createCaptureClock(startedAt),
+      paused: false,
+      meta: {
+        title: $('title').value.trim(),
+        source_type: $('source').value,
+        capture_profile: profile,
+        visibility: $('visibility').value,
+        template_key: $('template').value,
+        // When recording began, kept with the local copy and sent as started_at, however
+        // late (or after however many restarts) the upload happens.
+        startedAt: new Date(startedAt).toISOString(),
+      },
+      mic: null,
+      system: null,
+      video: null,
+      live: false,
+      segmentStartedAt: 0,
+      closing: new Set(),
+      segments: [],
+      nextSeq: {},
+      writes: Promise.resolve(),
+      saveError: null,
+      rotateTimer: null,
+      timer: null,
+      meters: null,
+      plan: FnSilence.silencePlan(0),
+      silence: null,
+      silenceHeld: false, // the silence timer stands still (paused, or muted with no call audio)
+      previousTitle: null,
+      stopping: false,
+      // Mute my microphone: Online call recordings only, starting from the setting (or the
+      // Mute button pressed before Start).
+      canMute: FnMicMute.canMute(profile),
+      mute: FnMicMute.createMuteSpans(),
+      muteChangedWhilePaused: false,
+    }
+    rec.meta.micMutedSpans = []
+    if (rec.canMute && armedMute) {
+      // Before the first segment starts: not one sample from the microphone is recorded.
+      setMicTracks(rec, false)
+      rec.mute.mute(0)
+      rec.meta.micMutedSpans = rec.mute.spans()
+      void diag(`${rec.localId}: recording starts with the microphone muted`)
+    }
+    watchAudioTrackEnd(rec, 'mic')
+    watchAudioTrackEnd(rec, 'system')
+    if (videoStream) {
+      const current = rec
+      for (const t of videoStream.getVideoTracks()) t.onended = () => onVideoEnded(current)
+      rec.meta.video = { name: videoSource.name }
+    }
+    startSegments(rec)
+    void analytics?.capture('recording_started')
+    rec.rotateTimer = setInterval(rotate, ROTATE_MS)
 
-  // Persistent capture status + live meters — the "Call audio" bar moving means the
-  // meeting is actually being captured; flat means mic-only.
-  const sysEl = $('cap-system')
-  if (profile === 'room_single_mic') {
-    sayCallAudio(sysEl, 'Room microphone only')
-    sysEl.className = 'cap ok'
-  } else {
-    sayCallAudio(sysEl, systemStream ? 'Call audio: capturing' : 'Call audio: NOT captured, mic only')
-    sysEl.className = systemStream ? 'cap ok' : 'cap bad'
+    // Capture is live — say the notice now so it is part of the recording. Only here, on a
+    // fresh start: resuming from pause and segment rotation never repeat it. This runs well
+    // after stopLocalPlayback() above, which only touches the saved-recording player.
+    // Fire-and-forget: it must never delay or endanger the recording.
+    if (announceEnabled()) void announceRecording(rec)
+
+    if (warning) setStatus(warning, 'warn')
+
+    // Persistent capture status + live meters — the "Call audio" bar moving means the
+    // meeting is actually being captured; flat means mic-only.
+    const sysEl = $('cap-system')
+    if (profile === 'room_single_mic') {
+      sayCallAudio(sysEl, 'Room microphone only')
+      sysEl.className = 'cap ok'
+    } else {
+      sayCallAudio(sysEl, systemStream ? 'Call audio: capturing' : 'Call audio: NOT captured, mic only')
+      sysEl.className = systemStream ? 'cap ok' : 'cap bad'
+    }
+    rec.meters = setupMeters(micStream, systemStream)
+    sayVideo(rec, videoStream ? `Recording video: ${videoSource.name}` : '')
+    show('meters')
+    startSilenceWatch(rec)
+    // Live captions (transcriber.js) hear a merged copy of both tracks. Fire-and-forget: they
+    // must never delay or endanger the recording. While the microphone is muted its track
+    // delivers zeros, so the captions hear only the call.
+    if (window.fnLive) { liveClear(); window.fnLive.start({ micStream, systemStream }) }
+
+    $('start-btn').classList.add('hidden')
+    $('pause-btn').classList.remove('hidden')
+    $('stop-btn').classList.remove('hidden')
+    $('stop-btn').disabled = false
+    $('stop-btn').textContent = 'Stop and save'
+    $('signout-btn').disabled = true
+    setAnnouncePreviewDisabled(true)
+    show('rec-indicator')
+    rec.timer = setInterval(heartbeat, HEARTBEAT_MS)
+    syncSilenceHold(rec)
+    renderMute()
+    updateTimer()
+  } finally {
+    startingRecording = false
+    $('start-btn').disabled = false
   }
-  rec.meters = setupMeters(micStream, systemStream)
-  sayVideo(rec, videoStream ? `Recording video: ${videoSource.name}` : '')
-  show('meters')
-  startSilenceWatch(rec)
-  // Live captions (transcriber.js) hear a merged copy of both tracks. Fire-and-forget: they
-  // must never delay or endanger the recording. While the microphone is muted its track
-  // delivers zeros, so the captions hear only the call.
-  if (window.fnLive) { liveClear(); window.fnLive.start({ micStream, systemStream }) }
-
-  $('start-btn').classList.add('hidden')
-  $('pause-btn').classList.remove('hidden')
-  $('stop-btn').classList.remove('hidden')
-  $('stop-btn').disabled = false
-  $('stop-btn').textContent = 'Stop and save'
-  $('signout-btn').disabled = true
-  setAnnouncePreviewDisabled(true)
-  show('rec-indicator')
-  rec.timer = setInterval(heartbeat, HEARTBEAT_MS)
-  syncSilenceHold(rec)
-  renderMute()
-  updateTimer()
 }
 
 // ---------------------------------------------------------------- stop on silence: the question
@@ -1700,10 +1963,14 @@ function showStopNote(text) {
 function togglePause() {
   const current = rec
   if (!current || current.stopping) return
-  const segments = [current.mic, current.system].filter(Boolean)
+  const segments = [current.mic, current.system, current.video].filter(Boolean)
   const now = Date.now()
   if (!current.paused) {
-    segments.forEach((s) => { if (s.recorder.state === 'recording') s.recorder.pause() })
+    segments.forEach((s) => {
+      if (s.recorder.state === 'recording') {
+        try { s.recorder.pause() } catch (e) { void diag(`capture: could not pause segment (${(e && e.message) || e})`) }
+      }
+    })
     current.paused = true
     current.clock.pause(now)
     syncSilenceHold(current)
@@ -1718,7 +1985,11 @@ function togglePause() {
       current.muteChangedWhilePaused = false
       rotate()
     } else if (current.live) {
-      segments.forEach((s) => { if (s.recorder.state === 'paused') s.recorder.resume() })
+      segments.forEach((s) => {
+        if (s.recorder.state === 'paused') {
+          try { s.recorder.resume() } catch (e) { void diag(`capture: could not resume segment (${(e && e.message) || e})`) }
+        }
+      })
     }
     syncSilenceHold(current)
     if (window.fnLive) window.fnLive.setPaused(false)
@@ -1801,6 +2072,10 @@ async function stopRecording(reason = 'manual') {
   } catch (e) {
     await refreshPending().catch(() => {})
     setStatus(`Could not finish saving. Completed checkpoints remain on disk: ${e.message}`, 'error')
+    return
+  }
+  if (current.saveError) {
+    setStatus(`Could not save every segment. Completed checkpoints remain on disk: ${current.saveError.message}`, 'error')
     return
   }
   setStatus('Saved on this device. Play or upload it from Recordings.', 'ok')
@@ -2158,32 +2433,68 @@ async function playLocalRecording(localId) {
   const clock = document.createElement('span'); clock.className = 'time'
   const showClock = (seconds) => { clock.textContent = `${clockText(seconds)} / ${clockText(total)}` }
   showClock(0)
-  let players = []; let position = 0; let playing = true
+  let players = []; let pendingTimers = []; let position = 0; let playing = true; let playGeneration = 0
   const showPlaying = (on) => { playing = on; toggle.innerHTML = on ? PAUSE_ICON : PLAY_ICON; toggle.setAttribute('aria-label', on ? 'Pause' : 'Play') }
   showPlaying(true)
-  function pause() { players.forEach((p) => p.pause()) }
-  function dispose() { players.forEach(p => { p.onended = null; p.ontimeupdate = null; p.onerror = null; p.onloadedmetadata = null; p.removeAttribute('src'); p.load() }) }
+  function clearTimers() { pendingTimers.forEach((t) => clearTimeout(t)); pendingTimers = [] }
+  function pause() { clearTimers(); players.forEach((p) => p.pause()) }
+  function dispose() { clearTimers(); players.forEach(p => { p.onended = null; p.ontimeupdate = null; p.onerror = null; p.onloadedmetadata = null; p.removeAttribute('src'); p.load() }) }
   function playAt(seconds) {
     pause(); dispose(); players = []; position = seconds
+    const gen = ++playGeneration
     const selected = select.value === 'everyone' ? trackNames : [select.value]
-    // The segment that covers this moment on each track. A recording does not always have
-    // one: the first segment can start a few milliseconds in (Play at 0:00 then found
-    // nothing and did nothing), and a pause or a sleep leaves a gap. Then play goes on
-    // from the next segment.
-    const chosen = selected.map((track) => {
-      const trackFiles = files.filter((f) => f.track === track).sort((a, b) => a.startOffsetMs - b.startOffsetMs)
-      return [...trackFiles].reverse().find((f) => f.startOffsetMs / 1000 <= seconds && (f.startOffsetMs + f.durationMs) / 1000 > seconds)
-        || trackFiles.find((f) => f.startOffsetMs / 1000 > seconds)
-    }).filter(Boolean)
-    if (!chosen.length) { showPlaying(false); return }
-    const masterFile = chosen.reduce((a, b) => a.durationMs >= b.durationMs ? a : b)
-    for (const file of chosen) {
-      const audio = new Audio(file.url); players.push(audio)
-      audio.onloadedmetadata = () => { audio.currentTime = Math.max(0, seconds - file.startOffsetMs / 1000); if (playing) audio.play().catch(() => showPlaying(false)) }
-      audio.onerror = () => { pause(); setStatus('A saved segment could not be played. Open its folder to inspect it.', 'error') }
+    const plan = FnPlaybackSync.planPlaybackStep(files, selected, seconds)
+    if (!plan.active.length || !plan.master) { showPlaying(false); return }
+    position = plan.effectiveSec
+    seek.value = String(position)
+    showClock(position)
+    const masterFile = plan.master
+    const activeEntries = []
+    let readyCount = 0
+    const startAligned = () => {
+      if (gen !== playGeneration || !playing) return
+      for (const entry of activeEntries) {
+        entry.audio.currentTime = entry.offsetSec
+      }
+      for (const entry of activeEntries) {
+        entry.audio.play().catch(() => { if (gen === playGeneration) showPlaying(false) })
+      }
+      // Schedule tracks that begin later than effectiveSec so they join at their real
+      // startOffsetMs instead of playing early at t=0.
+      for (const later of plan.upcoming) {
+        const timer = setTimeout(() => {
+          if (gen !== playGeneration || !playing) return
+          const audio = new Audio(later.file.url)
+          players.push(audio)
+          audio.onloadedmetadata = () => {
+            if (gen !== playGeneration || !playing) return
+            audio.currentTime = Math.max(0, position - later.file.startOffsetMs / 1000)
+            audio.play().catch(() => {})
+          }
+          audio.onerror = () => { if (gen === playGeneration) { pause(); setStatus('A saved segment could not be played. Open its folder to inspect it.', 'error') } }
+        }, later.delayMs)
+        pendingTimers.push(timer)
+      }
+    }
+    for (const item of plan.active) {
+      const { file, offsetSec } = item
+      const audio = new Audio(file.url)
+      players.push(audio)
+      activeEntries.push({ audio, file, offsetSec })
+      audio.onloadedmetadata = () => {
+        if (gen !== playGeneration) return
+        readyCount += 1
+        if (readyCount === activeEntries.length) startAligned()
+      }
+      audio.onerror = () => { if (gen === playGeneration) { pause(); setStatus('A saved segment could not be played. Open its folder to inspect it.', 'error') } }
       if (file === masterFile) {
-        audio.ontimeupdate = () => { position = file.startOffsetMs / 1000 + audio.currentTime; seek.value = String(position); showClock(position) }
-        audio.onended = () => { const nextFile = files.filter(f => selected.includes(f.track) && f.startOffsetMs > file.startOffsetMs).sort((a,b) => a.startOffsetMs-b.startOffsetMs)[0]; if (nextFile) playAt(nextFile.startOffsetMs / 1000); else { showPlaying(false); pause() } }
+        audio.ontimeupdate = () => { if (gen !== playGeneration) return; position = file.startOffsetMs / 1000 + audio.currentTime; seek.value = String(position); showClock(position) }
+        audio.onended = () => {
+          if (gen !== playGeneration) return
+          const nextSec = FnPlaybackSync.nextPlaybackSeconds(files, selected, (file.startOffsetMs + file.durationMs) / 1000)
+          if (nextSec !== null) playAt(nextSec)
+          else { showPlaying(false); pause() }
+        }
       }
     }
   }
@@ -2242,9 +2553,29 @@ function selectRecording(localId) {
   if (window.fnLayout) window.fnLayout.showDetail($('d-title').textContent)
 }
 
+let pendingRequest = 0
+
 async function refreshPending() {
   const list = $('pending-list')
+  const scope = currentRecordingScope()
+  const req = ++pendingRequest
+  if (!scope) {
+    pendingItems = []
+    $('pending-count').textContent = ''
+    $('pending-empty').classList.remove('hidden')
+    $('pending-note').classList.add('hidden')
+    $('pending-view').classList.add('hidden')
+    list.innerHTML = ''
+    if (selectedLocalId) {
+      stopLocalPlayback()
+      selectedLocalId = null
+      if (window.fnLayout) window.fnLayout.closeDetail()
+    }
+    if (window.fnLayout) window.fnLayout.changed()
+    return
+  }
   const items = await window.desktop.listPending()
+  if (req !== pendingRequest || currentRecordingScope() !== scope) return
   pendingItems = items
   $('pending-count').textContent = items.length ? String(items.length) : ''
   $('pending-empty').classList.toggle('hidden', items.length > 0)
@@ -2353,6 +2684,7 @@ function wireEvents() {
     $('login-btn').textContent = 'Signing in…'
     try {
       await signIn(email, password)
+      $('login-password').value = ''
       await enterRecorderOrMfa()
     } catch (e) {
       $('login-error').textContent = e.message
@@ -2426,7 +2758,9 @@ function wireEvents() {
     setSsoWaiting(false)
     if (result?.status === 'success' && result.session) {
       hide('login-error')
-      setAuth(result.session, { pendingMfa: true })
+      if ($('login-password')) $('login-password').value = ''
+      localMode = false
+      setAuth(result.session, { pendingMfa: true, bumpGeneration: true })
       await enterRecorderOrMfa()
       return
     }
@@ -2439,8 +2773,13 @@ function wireEvents() {
   startMuted = FnMicMute.readStartMuted(prefs())
   armedMute = startMuted
   $('start-muted').checked = startMuted
-  $('auto-upload').checked = localStorage.getItem('fn_auto_upload') === 'true'
-  $('auto-upload').onchange = (e) => localStorage.setItem('fn_auto_upload', String(e.target.checked))
+  // Auto-upload is strictly scoped per signed-in user; never read legacy unscoped storage.
+  applyAutoUploadPreference()
+  $('auto-upload').onchange = (e) => {
+    if (auth && auth.mfaVerified && auth.user_id) {
+      FnAuthSession.writeAutoUpload(prefs(), auth.user_id, e.target.checked)
+    }
+  }
   // Live captions: the same choice as the panel's Turn off, so it can be turned back on.
   $('live-captions').onchange = (e) => setLiveCaptions(e.target.checked)
   // "Announce recording aloud" — on unless the user switched it off. Set before
@@ -2459,7 +2798,13 @@ function wireEvents() {
   $('announce-preview').onclick = previewAnnounceVoice
   // Read the voice list now so the picker is filled long before recording starts.
   announceVoicesLoaded = loadAnnounceVoices()
-  $('local-record-btn').onclick = enterRecorder
+  $('local-record-btn').onclick = async () => {
+    localMode = true
+    applyAutoUploadPreference()
+    await window.desktop.setRecordingAccount?.('local')
+    await enterRecorder()
+    await refreshPending()
+  }
   $('signout-btn').onclick = signOut
   $('mfa-signout-btn').onclick = signOut
   $('mfa-enroll-signout-btn').onclick = signOut

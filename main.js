@@ -17,6 +17,13 @@ const { fileURLToPath } = require('node:url')
 const { createTokenStore } = require('./token-store')
 const { createShell, windowChrome, glassQuery, HAS_GLASS } = require('./shell')
 const { createSsoManager, isSsoCallbackUrl } = require('./sso-auth')
+const {
+  configSearchPaths,
+  isPermissionRequestAllowed,
+  isPermissionCheckAllowed,
+  hasWindowsPublisherSigning,
+  shouldEnableAutoUpdater,
+} = require('./main-security')
 
 // Auto-update from GitHub Releases (packaged Windows only). Wrapped so a dev run or a
 // missing module never crashes startup.
@@ -80,10 +87,12 @@ function handle(channel, listener) {
 }
 
 async function loadConfig() {
-  // A real user config (userData for packaged installs, repo config.json for dev) wins.
-  // If it EXISTS but is malformed, surface that loudly instead of silently falling back to
+  // Packaged installs only read the bundled config.json (never writable userData/config.json).
+  // Development/test runs allow userData/config.json to override repo config.json.
+  // If a config file EXISTS but is malformed, surface that loudly instead of silently falling back to
   // the example — otherwise a typo (e.g. an unquoted anon key) just looks like "key not set".
-  for (const file of [path.join(USER_DATA(), 'config.json'), path.join(__dirname, 'config.json')]) {
+  const candidates = configSearchPaths({ isPackaged: app.isPackaged, userDataDir: USER_DATA(), appDir: __dirname })
+  for (const file of candidates) {
     let raw
     try {
       raw = await fs.readFile(file, 'utf8')
@@ -176,12 +185,42 @@ function createWindow() {
   rememberWindowSize(mainWindow, opening)
   shell.attach(mainWindow)
 
+  // Restrict Chromium permission requests and checks to the recorder's own trusted page
+  // and only the audio/display-capture permissions it needs (deny camera, geolocation, etc.).
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const allowed = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents) &&
+      isPermissionRequestAllowed({
+        permission,
+        details,
+        requestingUrl: details && details.requestingUrl,
+        webContentsUrl: webContents && typeof webContents.getURL === 'function' ? webContents.getURL() : '',
+        isAppPage,
+      })
+    if (!allowed) console.warn(`[forgenotes] denied permission request: ${permission}`)
+    callback(allowed)
+  })
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    if (!webContents || !mainWindow || mainWindow.isDestroyed() || webContents !== mainWindow.webContents) return false
+    return isPermissionCheckAllowed({
+      permission,
+      details,
+      requestingOrigin,
+      webContentsUrl: typeof webContents.getURL === 'function' ? webContents.getURL() : '',
+      isAppPage,
+    })
+  })
+
   // System-audio loopback: when the renderer calls getDisplayMedia({audio:true}),
   // hand back a screen source for video + the loopback audio stream. The video is discarded
   // unless the person turned on Record video and picked a window or screen for this recording
   // (screen:choose below): then that source is the video, and it is recorded (screen-video.js).
   session.defaultSession.setDisplayMediaRequestHandler(
-    (_request, callback) => {
+    (request, callback) => {
+      if (request && request.frame && !isAppPage(request.frame.url)) {
+        console.warn(`[forgenotes] denied display-media request from ${request.frame.url}`)
+        callback({})
+        return
+      }
       const chosen = takeChosenSource()
       lastScreenGrant = { chosen: Boolean(chosen), honoured: false }
       desktopCapturer
@@ -351,10 +390,25 @@ async function appendLog(line) {
 handle('log:append', async (_e, line) => appendLog(line))
 
 // ---------- IPC: local recording fallback / offline queue ----------
-const { recordingStore } = require('./recording-store')
-const store = () => recordingStore(REC_DIR())
-let recordings
-const localStore = () => recordings || (recordings = store())
+// Recordings are isolated per signed-in user (recordings/users/<uuid>) or explicit local-only
+// mode (recordings/local). Unauthenticated callers (scope null) see an empty list and cannot
+// read or write recordings; legacy unscoped recordings/<id> directories never leak across users.
+const { recordingStore, normalizeRecordingScope, recordingScopeDir } = require('./recording-store')
+let recordingScope = null
+const scopedStores = new Map()
+function localStore() {
+  if (!recordingScope) throw new Error('recording_scope_required')
+  let instance = scopedStores.get(recordingScope)
+  if (!instance) {
+    instance = recordingStore(recordingScopeDir(REC_DIR(), recordingScope))
+    scopedStores.set(recordingScope, instance)
+  }
+  return instance
+}
+handle('rec:account', (_e, scope) => {
+  recordingScope = normalizeRecordingScope(scope)
+  return recordingScope
+})
 handle('rec:checkpoint', (_e, { localId, meta, segment }) => localStore().checkpoint(localId, meta, segment))
 // details: { endedAt, stopReason }, filtered by recording-store's finishDetails.
 handle('rec:finish', (_e, { localId, details } = {}) => localStore().finish(localId, details))
@@ -378,7 +432,7 @@ function safeId(id) {
 handle('rec:save', async (_e, { localId, meta, segments }) => {
   const id = safeId(localId)
   if (!id) throw new Error('invalid_local_id')
-  const dir = path.join(REC_DIR(), id)
+  const dir = localStore().directory(id)
   await fs.mkdir(dir, { recursive: true })
   await fs.writeFile(path.join(dir, 'meta.json'), JSON.stringify(meta ?? {}, null, 2), 'utf8')
   for (const s of segments || []) {
@@ -390,30 +444,13 @@ handle('rec:save', async (_e, { localId, meta, segments }) => {
 })
 
 handle('rec:list', async () => {
-  const out = []
-  let entries = []
-  try {
-    entries = await fs.readdir(REC_DIR(), { withFileTypes: true })
-  } catch {
-    return out
-  }
-  for (const ent of entries) {
-    if (!ent.isDirectory()) continue
-    try {
-      const meta = JSON.parse(await fs.readFile(path.join(REC_DIR(), ent.name, 'meta.json'), 'utf8'))
-      out.push({ localId: ent.name, meta })
-    } catch {
-      out.push({ localId: ent.name, meta: { title: 'Unreadable recording', state: 'damaged' } })
-    }
-  }
-  // newest first
-  out.sort((a, b) => String(b.meta?.createdAt || '').localeCompare(String(a.meta?.createdAt || '')))
-  return out
+  if (!recordingScope) return []
+  return localStore().list()
 })
 
 handle('rec:read', async (_e, localId) => {
   const id = safeId(localId)
-  const dir = path.join(REC_DIR(), id)
+  const dir = localStore().directory(id)
   const meta = JSON.parse(await fs.readFile(path.join(dir, 'meta.json'), 'utf8'))
   const segments = []
   for (const seg of meta.segments || []) {
@@ -532,12 +569,25 @@ handle('sso:start', (_e, email) => sso.start(email))
 handle('sso:cancel', () => sso.cancel())
 handle('oauth:providers', () => sso.checkOAuthProviders())
 handle('oauth:start', (_e, provider) => sso.startOAuth(provider))
+function activeAutoUpdater() {
+  if (!autoUpdater) return null
+  const enabled = shouldEnableAutoUpdater({
+    isPackaged: app.isPackaged,
+    windowsStore: Boolean(process.windowsStore),
+    mas: Boolean(process.mas),
+    platform: process.platform,
+    hasPublisherSigning: hasWindowsPublisherSigning(process.resourcesPath),
+    allowUnsigned: process.env.FORGENOTES_ALLOW_UNSIGNED_UPDATES === '1',
+  })
+  return enabled ? autoUpdater : null
+}
+
 const shell = createShell({
   getMainWindow: () => mainWindow,
   isRecorderFrame,
   notesHost: () => notesHost,
   handle,
-  getUpdater: () => autoUpdater,
+  getUpdater: activeAutoUpdater,
   log: appendLog,
   canHandleLink: isSsoCallbackUrl,
   onExternalLink: (url) => sso.handleCallbackUrl(url),
@@ -596,19 +646,22 @@ app.whenReady().then(() => {
     sendPower('resume')
     calendar.poke()
   })
-  // Check GitHub Releases for a newer version, download it, and install on next quit.
-  // Unsigned is fine on Windows: electron-updater verifies the download by sha512.
-  // NOT in the Store build: a Store-installed app is updated by the Store, and an app that
-  // tries to update itself out from under the Store fails certification.
-  if (autoUpdater && app.isPackaged && !process.windowsStore) {
+  // Auto-update from GitHub Releases ONLY when Windows Authenticode publisher verification
+  // is wired (publisherName in app-update.yml) and never in Microsoft Store builds (which
+  // are signed and updated by the Store). Unsigned direct NSIS builds stay gated off so
+  // the client never downloads and executes unverified installers.
+  const updater = activeAutoUpdater()
+  if (updater) {
     const check = () => {
-      autoUpdater.checkForUpdatesAndNotify().catch((e) => {
+      updater.checkForUpdatesAndNotify().catch((e) => {
         console.warn('[forgenotes] update check failed:', (e && e.message) || e)
       })
     }
     check()
     // The app now stays running in the tray for days, so one check at launch is not enough.
     setInterval(check, UPDATE_CHECK_INTERVAL_MS)
+  } else if (autoUpdater && app.isPackaged && !process.windowsStore && process.platform === 'win32') {
+    void appendLog('update: automatic updates disabled in unsigned Windows build')
   }
 })
 

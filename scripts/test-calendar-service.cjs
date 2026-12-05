@@ -14,6 +14,7 @@ const { createCalendarService, reminderText, startedText, startFailedText } = re
 const MIN = 60 * 1000
 const T0 = Date.parse('2026-12-01T15:00:00Z')
 const USER = '00000000-0000-4000-8000-0000000000aa'
+const USER_B = '00000000-0000-4000-8000-0000000000bb'
 const FRAME = { parent: null, url: 'file:///app/renderer/index.html' }
 
 function row(over = {}) {
@@ -32,10 +33,13 @@ function row(over = {}) {
   }
 }
 
-function harness(t, { rows = [row()], status = 200, settings, start = T0 - 10 * MIN, dir: existing } = {}) {
+function harness(t, { rows = [row()], status = 200, settings, start = T0 - 10 * MIN, dir: existing, user = USER } = {}) {
   const dir = existing || fs.mkdtempSync(path.join(os.tmpdir(), 'forgenotes-calendar-test-'))
   if (!existing) t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  if (settings) fs.writeFileSync(path.join(dir, 'calendar.json'), JSON.stringify(settings))
+  if (settings) {
+    fs.mkdirSync(path.join(dir, 'calendar'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'calendar', `${user}.json`), JSON.stringify(settings))
+  }
   const clock = { now: start }
   const ipcMain = new EventEmitter()
   const handlers = {}
@@ -88,8 +92,8 @@ function harness(t, { rows = [row()], status = 200, settings, start = T0 - 10 * 
     setRecording: (value) => { recording = value; fromPage('shell:state', { recording: value }) },
     mainShown: () => mainShown,
     commands: () => sent.filter((s) => s.channel === 'shell:command').map((s) => s.payload),
-    signIn: async (expiresIn = 3600 * 1000) => {
-      fromPage('calendar:auth', { userId: USER, accessToken: 'access-token-value', expiresAt: clock.now + expiresIn })
+    signIn: async (expiresIn = 3600 * 1000, userId = USER) => {
+      fromPage('calendar:auth', { userId, accessToken: 'access-token-value', expiresAt: clock.now + expiresIn })
       await service.refresh()
     },
   }
@@ -241,16 +245,46 @@ test('signing out drops the calendar: no auto-start afterwards', async (t) => {
 
 test('reminders off in Settings: nothing is fetched or shown, and turning them on again fetches', async (t) => {
   const h = harness(t)
+  // Signed out: returns safe defaults and ignores writes.
   assert.deepEqual(h.handlers['calendar:settings'](null), { remind: true, autoStart: false })
-  h.handlers['calendar:settings'](null, { remind: false })
+  assert.deepEqual(h.handlers['calendar:settings'](null, { remind: false, autoStart: true }), { remind: true, autoStart: false })
   await h.signIn()
-  assert.equal(h.requests.length, 0)
+  assert.equal(h.requests.length, 1)
+  h.handlers['calendar:settings'](null, { remind: false })
   h.clock.now = T0 - 30 * 1000
   h.service.tick()
   assert.equal(h.shown.length, 0)
   assert.deepEqual(h.handlers['calendar:settings'](null, { remind: true, autoStart: true }), { remind: true, autoStart: true })
   await h.service.refresh()
-  assert.ok(h.requests.length >= 1)
+  assert.ok(h.requests.length >= 2)
+})
+
+test('F-23: calendar autoStart and legacy unscoped calendar.json are strictly isolated per user ID', async (t) => {
+  const h = harness(t)
+  // Plant legacy unscoped calendar.json with autoStart enabled.
+  fs.writeFileSync(path.join(h.dir, 'calendar.json'), JSON.stringify({ remind: true, autoStart: true }))
+
+  // User A signs in: legacy unscoped autoStart must NOT leak.
+  await h.signIn(3600 * 1000, USER)
+  assert.deepEqual(h.handlers['calendar:settings'](null), { remind: true, autoStart: false })
+
+  // User A enables autoStart.
+  assert.deepEqual(h.handlers['calendar:settings'](null, { autoStart: true }), { remind: true, autoStart: true })
+
+  // User A signs out -> safe defaults restored.
+  h.fromPage('calendar:auth', null)
+  assert.deepEqual(h.handlers['calendar:settings'](null), { remind: true, autoStart: false })
+
+  // User B signs in -> does NOT inherit User A's autoStart or legacy calendar.json.
+  await h.signIn(3600 * 1000, USER_B)
+  assert.deepEqual(h.handlers['calendar:settings'](null), { remind: true, autoStart: false })
+  h.clock.now = T0 + 1000
+  h.service.tick()
+  assert.equal(h.commands().filter((c) => c.type === 'calendar-record').length, 0, 'User B must not auto-start recording')
+
+  // User A signs back in -> retains User A's own setting.
+  await h.signIn(3600 * 1000, USER)
+  assert.deepEqual(h.handlers['calendar:settings'](null), { remind: true, autoStart: true })
 })
 
 test('no calendar (not Pro, or none connected): an empty answer, no noise', async (t) => {

@@ -105,6 +105,7 @@ contextBridge.exposeInMainWorld('desktop', {
   calendarSettings: (request) => ipcRenderer.invoke('calendar:settings', request),
 
   // Local recording fallback / offline queue. Blobs cross IPC as ArrayBuffers.
+  setRecordingAccount: (scope) => ipcRenderer.invoke('rec:account', scope),
   saveRecording: (localId, meta, segments) => ipcRenderer.invoke('rec:save', { localId, meta, segments }),
   checkpoint: (localId, meta, segment) => ipcRenderer.invoke('rec:checkpoint', { localId, meta, segment }),
   // details: { endedAt (ISO), stopReason, micMutedSpans }.

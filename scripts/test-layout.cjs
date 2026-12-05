@@ -61,7 +61,7 @@ const seeds = [
 fs.mkdirSync(userData, { recursive: true })
 fs.writeFileSync(path.join(userData, 'window-state.json'), JSON.stringify({ width: 900, height: 520 }))
 for (const seed of seeds) {
-  const dir = path.join(userData, 'recordings', seed.id)
+  const dir = path.join(userData, 'recordings', 'local', seed.id)
   fs.mkdirSync(dir, { recursive: true })
   if (seed.meta) fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(seed.meta))
 }

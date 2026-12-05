@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https:; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://andrimdaxlxcqgqdqrbz.supabase.co https://notes.thecontentforge.io https://huggingface.co https://*.huggingface.co https://*.hf.co; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
     <title>ForgeNotes Recorder</title>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="styles.css" />
@@ -474,6 +474,8 @@
     <script src="screen-video.js"></script>
     <script src="sign-in-errors.js"></script>
     <script src="mfa-auth.js"></script>
+    <script src="auth-session.js"></script>
+    <script src="playback-sync.js"></script>
     <script src="product-analytics.js"></script>
     <script src="app.js"></script>
     <script src="caption-tail.js"></script>

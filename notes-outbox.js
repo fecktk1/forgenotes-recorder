@@ -8,6 +8,9 @@
 //
 // One small JSON file in the app's own data folder, replaced whole (written beside itself,
 // then renamed) so a crash mid-write leaves the last good copy.
+//
+// Isolation: each note belongs strictly to the account that created it. Legacy unscoped
+// entries (account: null) are never surfaced to or uploaded by another signed-in account.
 'use strict'
 
 const fs = require('node:fs')
@@ -21,6 +24,10 @@ const HOLD_MAX = 500 // notes kept waiting; reaching it means uploads have faile
 function cleanText(value) {
   if (typeof value !== 'string') return ''
   return value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()
+}
+
+function normalizeAccount(account) {
+  return typeof account === 'string' && account.trim() ? account.trim().toLowerCase() : null
 }
 
 function createOutbox(file) {
@@ -40,7 +47,7 @@ function createOutbox(file) {
             ref: row.ref,
             text: text.slice(0, TEXT_MAX),
             at: Number.isFinite(row.at) ? row.at : Date.now(),
-            account: typeof row.account === 'string' && row.account ? row.account : null,
+            account: normalizeAccount(row.account),
           })
         }
       }
@@ -55,10 +62,21 @@ function createOutbox(file) {
   }
 
   function save() {
-    const temp = `${file}.${process.pid}.tmp`
+    const temp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(temp, JSON.stringify(items), { mode: 0o600 })
-    fs.renameSync(temp, file)
+    try {
+      fs.writeFileSync(temp, JSON.stringify(items), { mode: 0o600 })
+      fs.renameSync(temp, file)
+    } catch (error) {
+      try { fs.unlinkSync(temp) } catch { /* ignore cleanup error */ }
+      throw error
+    }
+  }
+
+  function forAccount(account) {
+    const owner = normalizeAccount(account)
+    if (!owner) return []
+    return load().filter((item) => item.account === owner)
   }
 
   return {
@@ -70,7 +88,7 @@ function createOutbox(file) {
       if (text.length > TEXT_MAX) return { ok: false, reason: 'too_long' }
       const list = load()
       if (list.length >= HOLD_MAX) return { ok: false, reason: 'full' }
-      const item = { ref: crypto.randomBytes(16).toString('hex'), text, at: Date.now(), account: typeof account === 'string' && account ? account : null }
+      const item = { ref: crypto.randomBytes(16).toString('hex'), text, at: Date.now(), account: normalizeAccount(account) }
       list.push(item)
       try {
         save()
@@ -95,12 +113,15 @@ function createOutbox(file) {
       }
       return true
     },
-    // The oldest note this account may upload: its own, or one written while signed out.
+    // The oldest note this account owns. Legacy unscoped (account: null) notes are never
+    // handed to a signed-in account so data cannot cross account boundaries.
     next(account, skip) {
-      return load().find((item) => (!item.account || item.account === account) && !(skip && skip.has(item.ref))) || null
+      const owner = normalizeAccount(account)
+      if (!owner) return null
+      return load().find((item) => item.account === owner && !(skip && skip.has(item.ref))) || null
     },
-    count: () => load().length,
-    list: () => load().map((item) => ({ ...item })),
+    count: (account) => (account === undefined ? load().length : forAccount(account).length),
+    list: (account) => (account === undefined ? load() : forAccount(account)).map((item) => ({ ...item })),
   }
 }
 

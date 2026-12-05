@@ -191,9 +191,9 @@ app.whenReady().then(async () => {
   await until('the bar to go', () => !shell.windows().bar || !shell.windows().bar.isVisible())
   await until('the popover to return to ready', () => shown(popover, 'ready'))
   await until('the saved recording in the popover', async () => /Shell test meeting/.test(await text(popover, 'recent')))
-  const saved = fs.readdirSync(path.join(userData, 'recordings'))
+  const saved = fs.readdirSync(path.join(userData, 'recordings', 'local'))
   assert.equal(saved.length, 1)
-  assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'recordings', saved[0], 'meta.json'), 'utf8')).state, 'saved')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(userData, 'recordings', 'local', saved[0], 'meta.json'), 'utf8')).state, 'saved')
   step('stop from the popover saves the recording; the bar goes and the popover lists it')
 
   // ---- an Online call: mute from the popover, the bar, the menus and the shortcut
@@ -417,24 +417,33 @@ app.whenReady().then(async () => {
   await run(popover, `window.surface.command({ type: 'stop' }); true`)
   await until('the call recording to stop', () => shell.state().recording === false)
   await until('the shortcut to be let go', () => shell.muteKey() === null)
-  const callId = fs.readdirSync(path.join(userData, 'recordings')).find((id) => id !== saved[0])
-  await until('the call recording to be saved', () => JSON.parse(fs.readFileSync(path.join(userData, 'recordings', callId, 'meta.json'), 'utf8')).state === 'saved')
-  const callSpans = JSON.parse(fs.readFileSync(path.join(userData, 'recordings', callId, 'meta.json'), 'utf8')).micMutedSpans
+  const callId = fs.readdirSync(path.join(userData, 'recordings', 'local')).find((id) => id !== saved[0])
+  await until('the call recording to be saved', () => JSON.parse(fs.readFileSync(path.join(userData, 'recordings', 'local', callId, 'meta.json'), 'utf8')).state === 'saved')
+  const callSpans = JSON.parse(fs.readFileSync(path.join(userData, 'recordings', 'local', callId, 'meta.json'), 'utf8')).micMutedSpans
   assert.equal(callSpans.length, 3, 'three muted stretches kept with the recording (bar and popover, shortcut, captions on)')
   for (const span of callSpans) assert.ok(span.end_ms > span.start_ms)
   await run(popover, `window.surface.command({ type: 'mode', mode: 'room' }); true`)
   await until('back to In person', () => shell.state().mode === 'room')
   step('Stop lets the shortcut go, and the muted stretches are kept with the recording')
 
-  // ---- a quick note
+  // ---- a quick note (scoped strictly per signed-in account)
+  const USER = '11111111-2222-4333-8444-555555555555'
   const outboxFile = path.join(userData, 'notes-outbox.json')
   assert.equal(fs.existsSync(outboxFile), false, 'no outbox file until a note is written')
   await run(popover, `window.surface.command({ type: 'new-note' }); true`)
   await until('the note panel', () => shell.windows().note)
   const note = shell.windows().note
   if (note.webContents.isLoading()) await new Promise((resolve) => note.webContents.once('did-finish-load', resolve))
-  await until('the note panel to draw', async () => /Enter to save/.test(await text(note, 'foot')))
+  await until('the note panel to ask for sign-in while signed out', async () => /Sign in to ForgeNotes/.test(await text(note, 'foot')))
   assert.equal(await run(note, 'typeof window.desktop'), 'undefined', 'the note panel has no bridge to recordings or the token')
+  // Sign in (offline first so notes stay queued on disk before upload).
+  await run(main, `(() => {
+    window.fetch = async () => { throw new TypeError('offline') }
+    auth = { user_id: ${JSON.stringify(USER)}, access_token: 'test-access', refresh_token: 'test-refresh', expires_at: Date.now() + 3600000, email: '', mfaVerified: true }
+    window.desktop.noteAccount(auth.user_id)
+    return true
+  })()`)
+  await until('the note panel to draw', async () => /Enter to save/.test(await text(note, 'foot')))
   await until('the note panel to fit its page', () => fitted(note))
   const type = (value) => run(note, `(() => { const t = document.getElementById('text'); t.value = ${JSON.stringify(value)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
   const enter = (extra = '') => run(note, `document.getElementById('text').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true${extra} })); true`)
@@ -453,7 +462,7 @@ app.whenReady().then(async () => {
   assert.equal(note.isVisible(), false, 'the panel is put away once the note is kept')
   step('a quick note is kept on this computer when Enter is pressed, and the panel goes')
 
-  // No account is signed in here, so the upload is refused: the note stays where it is.
+  // Offline: the upload fails and the note stays queued on disk.
   await sleep(600)
   assert.equal(shell.notes().length, 1, 'a note that could not be uploaded is still kept')
   await until('the panel to say a note is waiting', async () => /1 note is/.test(await text(note, 'foot')))
@@ -483,8 +492,7 @@ app.whenReady().then(async () => {
   await type('')
   step('text written while a note is being kept is never cleared')
 
-  // Signed in, with the server answering: the recorder page uploads it under its ref.
-  const USER = '11111111-2222-4333-8444-555555555555'
+  // Back online: the recorder page uploads the account's queued notes under their refs.
   await run(main, `(() => {
     window.__noteCalls = []
     const realFetch = window.fetch
@@ -493,7 +501,6 @@ app.whenReady().then(async () => {
       window.__noteCalls.push({ url: String(url), body: JSON.parse(init.body), auth: init.headers.Authorization })
       return new Response(JSON.stringify({ note: { id: 'n1' }, existing: false }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
-    auth = { user_id: ${JSON.stringify(USER)}, access_token: 'test-access', refresh_token: 'test-refresh', expires_at: Date.now() + 3600000, email: '' }
     window.desktop.noteAccount(auth.user_id)
     return true
   })()`)
