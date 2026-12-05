@@ -83,13 +83,43 @@
             </label>
             <p id="login-error" class="msg error hidden"></p>
             <button id="login-btn" class="btn primary wide big">Sign in</button>
+            <button id="google-btn" class="btn wide big hidden" type="button">Continue with Google</button>
+            <button id="apple-btn" class="btn wide big hidden" type="button">Continue with Apple</button>
             <button id="sso-btn" class="btn wide big hidden" type="button">Sign in with SSO</button>
             <div id="sso-waiting" class="sso-waiting hidden" role="status" aria-live="polite">
-              <span class="sso-waiting-text">Waiting for your browser to finish single sign-on…</span>
+              <span class="sso-waiting-text">Waiting for your browser to finish signing in…</span>
               <button id="sso-cancel-btn" class="btn" type="button">Cancel</button>
             </div>
             <p class="or">or</p>
             <button id="local-record-btn" class="btn wide big">Record without signing in</button>
+          </section>
+
+          <!-- Two-factor verification (TOTP or recovery code) -->
+          <section id="mfa-view" class="login hidden">
+            <h2 id="mfa-title">Two-factor verification</h2>
+            <p id="mfa-subtitle" class="hint">Open your authenticator app and enter the 6-digit code for your account.</p>
+            <label id="mfa-totp-field" class="field">
+              <span>6-digit code</span>
+              <input id="mfa-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000" />
+            </label>
+            <label id="mfa-recovery-field" class="field hidden">
+              <span>Recovery code</span>
+              <input id="mfa-recovery-code" type="text" autocomplete="off" placeholder="XXXXX-XXXXX" />
+            </label>
+            <p id="mfa-error" class="msg error hidden"></p>
+            <button id="mfa-verify-btn" class="btn primary wide big" type="button">Verify</button>
+            <button id="mfa-toggle-mode-btn" class="btn link wide" type="button">Use a recovery code instead</button>
+            <button id="mfa-signout-btn" class="btn wide" type="button">Sign out</button>
+          </section>
+
+          <!-- Mandatory team 2FA enrollment (routed to Web Settings) -->
+          <section id="mfa-enroll-view" class="login hidden">
+            <h2>Two-factor authentication required</h2>
+            <p class="hint">Your team requires two-factor authentication. Set up an authenticator app on the web, then return here and click Retry.</p>
+            <p id="mfa-enroll-error" class="msg error hidden"></p>
+            <button id="mfa-open-web-btn" class="btn primary wide big" type="button">Set up 2FA on web</button>
+            <button id="mfa-retry-btn" class="btn wide big" type="button">I have enabled 2FA - Retry</button>
+            <button id="mfa-enroll-signout-btn" class="btn wide" type="button">Sign out</button>
           </section>
 
           <!-- Recorder -->
@@ -276,6 +306,10 @@
                 <div class="txt"><b id="account-email"></b></div>
                 <button id="signout-btn" class="btn" type="button">Sign out</button>
               </div>
+              <div class="set">
+                <div class="txt"><b>Two-factor authentication</b><span>Manage your authenticator app and recovery codes on the web.</span></div>
+                <button id="settings-mfa-btn" class="btn" type="button">Manage on web</button>
+              </div>
             </div>
           </section>
 
@@ -439,6 +473,7 @@
     <script src="mic-mute.js"></script>
     <script src="screen-video.js"></script>
     <script src="sign-in-errors.js"></script>
+    <script src="mfa-auth.js"></script>
     <script src="product-analytics.js"></script>
     <script src="app.js"></script>
     <script src="caption-tail.js"></script>

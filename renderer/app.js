@@ -70,8 +70,8 @@ async function boot() {
   void refreshSsoAvailability()
   if (refresh) {
     try {
-      await refreshSession(refresh)
-      await enterRecorder()
+      await refreshSession(refresh, { pendingMfa: true })
+      await enterRecorderOrMfa()
     } catch {
       show('login-view')
     }
@@ -99,10 +99,10 @@ async function signIn(email, password) {
     await diag(['sign-in refused: HTTP', res.status, data.error_code, data.msg || data.error_description || data.message].filter(Boolean).join(' '))
     throw new Error(FnSignIn.signInFailureMessage(res.status, data))
   }
-  setAuth(data)
+  setAuth(data, { pendingMfa: true })
 }
 
-async function refreshSession(refreshToken) {
+async function refreshSession(refreshToken, opts = {}) {
   const res = await fetch(`${CFG.supabaseUrl}/auth/v1/token?grant_type=refresh_token`, {
     method: 'POST',
     headers: { apikey: CFG.supabaseAnonKey, 'Content-Type': 'application/json' },
@@ -112,10 +112,18 @@ async function refreshSession(refreshToken) {
   // A refused key is this build's problem, not the session's: say so instead of "session_expired".
   if (FnSignIn.isAppKeyRefused(res.status, data)) throw new Error(FnSignIn.APP_KEY_REFUSED)
   if (!res.ok || !data.access_token) throw new Error('session_expired')
-  setAuth(data)
+  setAuth(data, opts)
 }
 
-function setAuth(data) {
+function publishAuthenticatedSidecars() {
+  if (!auth) return
+  pushCalendarAuth()
+  window.desktop.noteAccount?.(auth.user_id || null)
+  scheduleNoteSnapshot(1500)
+  void analytics?.identify(auth.user_id).then(value => { $('analytics-choice').checked = value })
+}
+
+function setAuth(data, { pendingMfa = false } = {}) {
   auth = {
     user_id: data.user?.id || auth?.user_id,
     access_token: data.access_token,
@@ -124,10 +132,85 @@ function setAuth(data) {
     email: (data.user && data.user.email) || (auth && auth.email) || '',
   }
   window.desktop.secureSet(data.refresh_token)
-  pushCalendarAuth()
-  window.desktop.noteAccount?.(auth.user_id || null)
-  scheduleNoteSnapshot(1500)
-  void analytics?.identify(auth.user_id).then(value => { $('analytics-choice').checked = value })
+  if (!pendingMfa) {
+    publishAuthenticatedSidecars()
+  }
+}
+
+let pendingMfaFactorId = null
+let mfaRecoveryMode = false
+
+function setMfaRecoveryMode(useRecovery) {
+  mfaRecoveryMode = Boolean(useRecovery)
+  hide('mfa-error')
+  if (mfaRecoveryMode) {
+    $('mfa-title').textContent = 'Use a recovery code'
+    $('mfa-subtitle').textContent = 'Enter one of your 10-character recovery codes. Redeeming it removes your lost authenticator app so you can set up a new one.'
+    hide('mfa-totp-field')
+    show('mfa-recovery-field')
+    $('mfa-verify-btn').textContent = 'Verify recovery code'
+    $('mfa-toggle-mode-btn').textContent = 'Back to authenticator code'
+    $('mfa-recovery-code').focus()
+  } else {
+    $('mfa-title').textContent = 'Two-factor verification'
+    $('mfa-subtitle').textContent = 'Open your authenticator app and enter the 6-digit code for your account.'
+    show('mfa-totp-field')
+    hide('mfa-recovery-field')
+    $('mfa-verify-btn').textContent = 'Verify'
+    $('mfa-toggle-mode-btn').textContent = 'Use a recovery code instead'
+    $('mfa-code').focus()
+  }
+}
+
+async function enterRecorderOrMfa() {
+  if (!auth?.access_token) {
+    await enterRecorder()
+    return
+  }
+  const check = await FnMfa.checkMfaGate({
+    supabaseUrl: CFG.supabaseUrl,
+    anonKey: CFG.supabaseAnonKey,
+    accessToken: auth.access_token,
+  })
+  if (check.gate === 'error') {
+    pendingMfaFactorId = null
+    hide('login-view')
+    hide('recorder-view')
+    hide('mfa-view')
+    $('mfa-enroll-error').textContent = check.error || 'Could not verify two-factor status. Check your connection and try again.'
+    show('mfa-enroll-error')
+    show('mfa-enroll-view')
+    return
+  }
+  if (check.gate === 'verify') {
+    pendingMfaFactorId = check.factorId
+    hide('login-view')
+    hide('recorder-view')
+    hide('mfa-enroll-view')
+    $('mfa-code').value = ''
+    $('mfa-recovery-code').value = ''
+    setMfaRecoveryMode(false)
+    if (!pendingMfaFactorId) {
+      $('mfa-error').textContent = 'Could not load your authenticator info. Click Verify to retry, or use a recovery code.'
+      show('mfa-error')
+    }
+    show('mfa-view')
+    return
+  }
+  if (check.gate === 'enroll') {
+    pendingMfaFactorId = null
+    hide('login-view')
+    hide('recorder-view')
+    hide('mfa-view')
+    hide('mfa-enroll-error')
+    show('mfa-enroll-view')
+    return
+  }
+  pendingMfaFactorId = null
+  hide('mfa-view')
+  hide('mfa-enroll-view')
+  publishAuthenticatedSidecars()
+  await enterRecorder()
 }
 
 async function getToken() {
@@ -144,6 +227,8 @@ function setSsoWaiting(waiting) {
   else hide('sso-waiting')
   $('login-btn').disabled = ssoWaiting
   $('sso-btn').disabled = ssoWaiting
+  if ($('google-btn')) $('google-btn').disabled = ssoWaiting
+  if ($('apple-btn')) $('apple-btn').disabled = ssoWaiting
   $('login-email').disabled = ssoWaiting
   $('login-password').disabled = ssoWaiting
 }
@@ -154,13 +239,31 @@ function cancelSsoIfWaiting() {
   void window.desktop.ssoCancel?.()
 }
 
+let ssoEnabledOnServer = false
+
 async function refreshSsoAvailability() {
   try {
     const res = await window.desktop.ssoAvailable?.()
-    if (res?.available === true) show('sso-btn')
+    ssoEnabledOnServer = res?.available === true
+    if (ssoEnabledOnServer) show('sso-btn')
     else hide('sso-btn')
   } catch {
+    ssoEnabledOnServer = false
     hide('sso-btn')
+  }
+  try {
+    const providers = await window.desktop.oauthProviders?.()
+    if ($('google-btn')) {
+      if (providers?.google === true) show('google-btn')
+      else hide('google-btn')
+    }
+    if ($('apple-btn')) {
+      if (providers?.apple === true) show('apple-btn')
+      else hide('apple-btn')
+    }
+  } catch {
+    if ($('google-btn')) hide('google-btn')
+    if ($('apple-btn')) hide('apple-btn')
   }
 }
 
@@ -174,7 +277,10 @@ async function signOut() {
   window.desktop.noteSnapshot?.([])
   stopPreflightMeter()
   await window.desktop.secureClear()
+  pendingMfaFactorId = null
   hide('recorder-view')
+  hide('mfa-view')
+  hide('mfa-enroll-view')
   show('login-view')
   renderMute()
 }
@@ -2247,7 +2353,7 @@ function wireEvents() {
     $('login-btn').textContent = 'Signing in…'
     try {
       await signIn(email, password)
-      await enterRecorder()
+      await enterRecorderOrMfa()
     } catch (e) {
       $('login-error').textContent = e.message
       show('login-error')
@@ -2282,6 +2388,36 @@ function wireEvents() {
       show('login-error')
     }
   }
+  const startOAuthProvider = async (provider) => {
+    if (ssoWaiting) return
+    hide('login-error')
+    setSsoWaiting(true)
+    const typedEmail = $('login-email').value.trim()
+    if (ssoEnabledOnServer && typedEmail.includes('@')) {
+      try {
+        const policy = await window.desktop.ssoDomainPolicy?.(typedEmail)
+        if (policy?.policy === 'enforced') {
+          setSsoWaiting(false)
+          $('sso-btn').click()
+          return
+        }
+      } catch { /* fall through to server hook enforcement */ }
+    }
+    try {
+      const res = await window.desktop.oauthStart(provider)
+      if (!res?.ok) {
+        setSsoWaiting(false)
+        $('login-error').textContent = res?.message || 'Sign-in could not start. Try again.'
+        show('login-error')
+      }
+    } catch {
+      setSsoWaiting(false)
+      $('login-error').textContent = 'Sign-in could not start. Try again.'
+      show('login-error')
+    }
+  }
+  if ($('google-btn')) $('google-btn').onclick = () => startOAuthProvider('google')
+  if ($('apple-btn')) $('apple-btn').onclick = () => startOAuthProvider('apple')
   $('sso-cancel-btn').onclick = () => {
     cancelSsoIfWaiting()
     hide('login-error')
@@ -2290,8 +2426,8 @@ function wireEvents() {
     setSsoWaiting(false)
     if (result?.status === 'success' && result.session) {
       hide('login-error')
-      setAuth(result.session)
-      await enterRecorder()
+      setAuth(result.session, { pendingMfa: true })
+      await enterRecorderOrMfa()
       return
     }
     if (result?.message) {
@@ -2325,6 +2461,71 @@ function wireEvents() {
   announceVoicesLoaded = loadAnnounceVoices()
   $('local-record-btn').onclick = enterRecorder
   $('signout-btn').onclick = signOut
+  $('mfa-signout-btn').onclick = signOut
+  $('mfa-enroll-signout-btn').onclick = signOut
+  $('mfa-toggle-mode-btn').onclick = () => setMfaRecoveryMode(!mfaRecoveryMode)
+  $('mfa-code').oninput = (e) => { e.target.value = FnMfa.normalizeTotpCode(e.target.value) }
+  $('mfa-code').onkeydown = (e) => { if (e.key === 'Enter') $('mfa-verify-btn').click() }
+  $('mfa-recovery-code').onkeydown = (e) => { if (e.key === 'Enter') $('mfa-verify-btn').click() }
+  $('mfa-verify-btn').onclick = async () => {
+    if (!auth?.access_token) return
+    hide('mfa-error')
+    $('mfa-verify-btn').disabled = true
+    try {
+      if (mfaRecoveryMode) {
+        await FnMfa.redeemRecoveryCode({
+          supabaseUrl: CFG.supabaseUrl,
+          anonKey: CFG.supabaseAnonKey,
+          accessToken: auth.access_token,
+          code: $('mfa-recovery-code').value,
+        })
+        await refreshSession(auth.refresh_token, { pendingMfa: true })
+      } else {
+        if (!pendingMfaFactorId) {
+          const reloaded = await FnMfa.checkMfaGate({
+            supabaseUrl: CFG.supabaseUrl,
+            anonKey: CFG.supabaseAnonKey,
+            accessToken: auth.access_token,
+          })
+          pendingMfaFactorId = reloaded.factorId
+        }
+        const upgraded = await FnMfa.verifyTotpCode({
+          supabaseUrl: CFG.supabaseUrl,
+          anonKey: CFG.supabaseAnonKey,
+          accessToken: auth.access_token,
+          factorId: pendingMfaFactorId,
+          code: $('mfa-code').value,
+        })
+        setAuth(upgraded, { pendingMfa: true })
+      }
+      await enterRecorderOrMfa()
+    } catch (e) {
+      $('mfa-error').textContent = e?.message || 'Verification failed. Try again.'
+      show('mfa-error')
+    } finally {
+      $('mfa-verify-btn').disabled = false
+    }
+  }
+  $('mfa-open-web-btn').onclick = () => window.desktop.openExternal(FnMfa.MFA_SETTINGS_URL)
+  if ($('settings-mfa-btn')) $('settings-mfa-btn').onclick = () => window.desktop.openExternal(FnMfa.MFA_SETTINGS_URL)
+  $('mfa-retry-btn').onclick = async () => {
+    if (!auth?.refresh_token) return
+    hide('mfa-enroll-error')
+    $('mfa-retry-btn').disabled = true
+    try {
+      await refreshSession(auth.refresh_token, { pendingMfa: true })
+      await enterRecorderOrMfa()
+      if (!$('mfa-enroll-view').classList.contains('hidden')) {
+        $('mfa-enroll-error').textContent = 'Two-factor authentication is still not enabled on this account.'
+        show('mfa-enroll-error')
+      }
+    } catch {
+      $('mfa-enroll-error').textContent = 'Could not check your account status. Try again.'
+      show('mfa-enroll-error')
+    } finally {
+      $('mfa-retry-btn').disabled = false
+    }
+  }
   $('start-btn').onclick = startRecording
   $('pause-btn').onclick = togglePause
   $('stop-btn').onclick = () => stopRecording('manual')

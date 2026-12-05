@@ -6,12 +6,14 @@ const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const {
   SSO_REDIRECT_URL,
+  OAUTH_REDIRECT_URL,
   SSO_TIMEOUT_MS,
   CODE_MAX_LENGTH,
   ssoDomainFromEmail,
   base64Url,
   generatePkcePair,
   ssoCallbackError,
+  oauthErrorMessage,
   isSsoCallbackUrl,
   parseSsoCallback,
   findSsoCallbackArg,
@@ -91,7 +93,16 @@ test('findSsoCallbackArg extracts callback URL from Windows single-instance argv
   assert.equal(findSsoCallbackArg(['app.exe', 'forgenotes-recorder://note/new']), null)
 })
 
-function makeHarness({ rpcOk = true, rpcBody = true, ssoRes = { ok: true, status: 200, body: { url: 'https://idp.example.com/saml?req=1' } }, tokenRes = { ok: true, status: 200, body: { access_token: 'at', refresh_token: 'rt', user: { id: 'u1', email: 'alice@acme.com' } } } } = {}) {
+function makeHarness({
+  rpcOk = true,
+  rpcBody = true,
+  policyOk = true,
+  policyBody = 'none',
+  settingsOk = true,
+  settingsBody = { external: { google: false, apple: false } },
+  ssoRes = { ok: true, status: 200, body: { url: 'https://idp.example.com/saml?req=1' } },
+  tokenRes = { ok: true, status: 200, body: { access_token: 'at', refresh_token: 'rt', user: { id: 'u1', email: 'alice@acme.com' } } },
+} = {}) {
   const calls = []
   const opened = []
   const notified = []
@@ -104,6 +115,12 @@ function makeHarness({ rpcOk = true, rpcBody = true, ssoRes = { ok: true, status
     calls.push({ url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : null })
     if (url.endsWith('/rest/v1/rpc/forgenotes_sso_available')) {
       return { ok: rpcOk, status: rpcOk ? 200 : 500, json: async () => rpcBody }
+    }
+    if (url.endsWith('/rest/v1/rpc/forgenotes_sso_domain_policy')) {
+      return { ok: policyOk, status: policyOk ? 200 : 500, json: async () => policyBody }
+    }
+    if (url.endsWith('/auth/v1/settings')) {
+      return { ok: settingsOk, status: settingsOk ? 200 : 500, json: async () => settingsBody }
     }
     if (url.endsWith('/auth/v1/sso')) {
       return { ok: ssoRes.ok, status: ssoRes.status, json: async () => ssoRes.body }
@@ -207,4 +224,57 @@ test('error callback and legacy API key refusal surface clean messages', async (
   const keyRefused = makeHarness({ ssoRes: { ok: false, status: 401, body: { message: 'Legacy API keys are disabled' } } })
   const res = await keyRefused.manager.start('alice@acme.com')
   assert.equal(res.message, FnSignIn.APP_KEY_REFUSED)
+})
+
+test('checkOAuthProviders and checkDomainPolicy gate providers and SSO precedence safely', async () => {
+  assert.deepEqual(
+    await makeHarness({ settingsBody: { external: { google: true, apple: true } } }).manager.checkOAuthProviders(),
+    { google: true, apple: true },
+  )
+  assert.deepEqual(
+    await makeHarness({ settingsOk: false, settingsBody: { external: { google: true, apple: true } } }).manager.checkOAuthProviders(),
+    { google: false, apple: false },
+  )
+  assert.deepEqual(
+    await makeHarness({ policyBody: 'enforced' }).manager.checkDomainPolicy('alice@acme.com'),
+    { policy: 'enforced' },
+  )
+  assert.deepEqual(
+    await makeHarness({ policyOk: false, policyBody: 'enforced' }).manager.checkDomainPolicy('alice@acme.com'),
+    { policy: 'none' },
+  )
+})
+
+test('startOAuth runs PKCE via auth-callback, rejects cross-flow hosts, and maps SSO 403 refusal', async () => {
+  const h = makeHarness()
+  const bad = await h.manager.startOAuth('github')
+  assert.equal(bad.ok, false)
+
+  const started = await h.manager.startOAuth('google')
+  assert.deepEqual(started, { ok: true })
+  const openedUrl = new URL(h.opened[0])
+  assert.equal(openedUrl.pathname, '/auth/v1/authorize')
+  assert.equal(openedUrl.searchParams.get('provider'), 'google')
+  assert.equal(openedUrl.searchParams.get('redirect_to'), OAUTH_REDIRECT_URL)
+  assert.equal(openedUrl.searchParams.get('code_challenge_method'), 's256')
+
+  // Cross-flow callback host (sso-callback during pending oauth) is ignored and keeps pending intact.
+  await h.manager.handleCallbackUrl('forgenotes-recorder://sso-callback?code=wrong-flow')
+  assert.equal(h.manager.isPending(), true)
+  assert.equal(h.notified.length, 0)
+
+  // Matching auth-callback completes the exchange once.
+  assert.equal(await h.manager.handleCallbackUrl('forgenotes-recorder://auth-callback?code=google-code-1'), true)
+  assert.equal(h.manager.isPending(), false)
+  assert.equal(h.notified[0].status, 'success')
+
+  // Hook 403 SSO-required refusal surfaces clear guidance.
+  const refused = makeHarness({
+    tokenRes: { ok: false, status: 403, body: { msg: 'Your organization requires single sign-on.' } },
+  })
+  await refused.manager.startOAuth('apple')
+  await refused.manager.handleCallbackUrl('forgenotes-recorder://auth-callback?code=apple-code-1')
+  assert.equal(refused.notified[0].status, 'error')
+  assert.match(refused.notified[0].message, /^Your organization requires single sign-on\./)
+  assert.equal(oauthErrorMessage({ error: 'access_denied' }), 'Sign-in was canceled.')
 })
